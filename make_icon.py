@@ -6,36 +6,22 @@ from PIL import Image, ImageDraw, ImageFilter
 D = Path(__file__).resolve().parent
 S = 1024
 
-# latar: kotak membulat dengan gradasi biru (ala PlayStation)
-grad = Image.new("RGBA", (S, S))
-gd = ImageDraw.Draw(grad)
-top, bottom = (24, 128, 255), (0, 62, 170)
-for y in range(S):
-    t = y / (S - 1)
-    gd.line([(0, y), (S, y)], fill=tuple(int(top[i] + (bottom[i] - top[i]) * t) for i in range(3)) + (255,))
-mask = Image.new("L", (S, S), 0)
-ImageDraw.Draw(mask).rounded_rectangle([24, 24, S - 24, S - 24], radius=220, fill=255)
+# latar transparan: hanya gambar controller yang terlihat
 icon = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-icon.paste(grad, (0, 0), mask)
-
-# kilau halus di bagian atas
-shine = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-ImageDraw.Draw(shine).ellipse([-200, -620, S + 200, 380], fill=(255, 255, 255, 38))
-icon.alpha_composite(Image.composite(shine, Image.new("RGBA", (S, S)), mask))
 
 # controller piksel: diperbesar dengan NEAREST agar piksel tetap tajam
 ctrl = Image.open(D / "icon_source.png").convert("RGBA")
-tw = int(S * 0.80)
+tw = int(S * 0.96)
 th = round(ctrl.height * tw / ctrl.width)
 ctrl = ctrl.resize((tw, th), Image.NEAREST)
-x, y = (S - tw) // 2, (S - th) // 2 + 10
+x, y = (S - tw) // 2, (S - th) // 2
 
 # bayangan lembut di bawah controller
 shadow = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-sh = Image.new("RGBA", ctrl.size, (0, 20, 60, 150))
-shadow.paste(sh, (x, y + 26), ctrl)
-shadow = shadow.filter(ImageFilter.GaussianBlur(22))
-icon.alpha_composite(Image.composite(shadow, Image.new("RGBA", (S, S)), mask))
+sh = Image.new("RGBA", ctrl.size, (0, 0, 0, 110))
+shadow.paste(sh, (x, y + 14), ctrl)
+shadow = shadow.filter(ImageFilter.GaussianBlur(14))
+icon.alpha_composite(shadow)
 icon.alpha_composite(ctrl, (x, y))
 
 png = icon.resize((256, 256), Image.LANCZOS)
