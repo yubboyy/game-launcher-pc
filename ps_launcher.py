@@ -196,7 +196,7 @@ EN = {
     "Baterai: Hampir habis": "Battery: Critical", "Baterai: Kabel USB": "Battery: Wired (USB)",
     "Baterai: tidak tersedia": "Battery: not available", "Ruang kosong": "Free space", "Penyimpanan": "Storage",
     "Lainnya": "Other", "Koleksi": "Collection", "Total: {}": "Total: {}", "Tamat": "Completed",
-    "Terbaru": "Recent", "Waktu main": "Play time", "Panel kontrol": "Control panel",
+    "Terbaru": "Recent", "Platinum": "Platinum", "Emas": "Gold", "Perak": "Silver", "Perunggu": "Bronze", "Waktu main": "Play time", "Panel kontrol": "Control panel",
     "Controller terhubung": "Controller connected", "Controller terputus": "Controller disconnected",
     "Baterai controller rendah": "Controller battery low", "{} controller lainnya": "{} more controllers",
     "dari": "of",  "Menyiapkan beranda…": "Preparing home…",
@@ -2621,34 +2621,34 @@ class Launcher:
                                            f"{human_size(st['other']) or '0 B'}   ·   Total {human_size(st['total']) or '—'}",
                                   bw, DIM), (bx, by + bh + int(14 * s)))
 
-            # ---- kartu 3: koleksi (ringkasan perpustakaan)
+            # ---- kartu 3: akumulasi seluruh trofi dari semua game
             top3 = h1 + h2 + gap * 2
             r3 = card(top3, h3)
-            games = self.all_games
-            fav = set(self.cfg.get("favorites", []))
-            status = self.cfg.get("status", {})
-            recent = time.time() - 21 * 86400
-            n_fav = sum(1 for g in games if g["id"] in fav)
-            n_done = sum(1 for g in games if status.get(g["id"]) == "done")
-            n_play = sum(1 for g in games if g["last"] > recent)
-            hours = sum(g["playtime"] for g in games)
+            tiers = [0, 0, 0, 0]
+            got = tot = 0
+            for g in self.all_games:
+                a_ = ach_for(self.steam, g.get("appid"), max_age=60)
+                if not a_:
+                    continue
+                got += a_.get("unlocked", 0)
+                tot += a_.get("total", 0)
+                for i, v in enumerate(a_.get("tiers") or ()):
+                    tiers[i] += v
             layer.blit(icon("trophy", int(30 * s), WHITE), (pad_x, top3 + int(24 * s)))
-            hd = self.text("card_h", _("Koleksi"), WHITE)
+            hd = self.text("card_h", _("Trofi"), WHITE)
             layer.blit(hd, (pad_x + int(46 * s), top3 + int(25 * s)))
-            tt = self.text("card_h", _("Total: {}").format(len(games)), WHITE)
+            tt = self.text("card_h", f"{got} / {tot}" if tot else "—", WHITE)
             layer.blit(tt, (w - pad_x - tt.get_width(), top3 + int(25 * s)))
-            cells = [("star", (255, 205, 80), str(n_fav)), ("flag", (90, 200, 255), str(n_done)),
-                     ("play", (110, 230, 160), str(n_play)), ("clock", (200, 205, 225), human_time(hours))]
+            names = (_("Platinum"), _("Emas"), _("Perak"), _("Perunggu"))
             cw = (w - pad_x * 2) // 4
             cyy = top3 + int(116 * s)
-            for i, (ic_name, col, val) in enumerate(cells):
+            for i, (nm, col) in enumerate(TIERS):
                 cx = pad_x + cw * i
-                layer.blit(icon(ic_name, int(32 * s), col), (cx, cyy - int(16 * s)))
-                v = self.text("card_h", val, WHITE)
+                layer.blit(icon("trophy", int(32 * s), col), (cx, cyy - int(16 * s)))
+                v = self.text("card_h", str(tiers[i]), WHITE)
                 layer.blit(v, (cx + int(44 * s), cyy - v.get_height() // 2))
-            for i, lab in enumerate((_("Favorit"), _("Tamat"), _("Terbaru"), _("Waktu main"))):
-                tl = self.ellip("small", lab, cw - int(8 * s), DIM)
-                layer.blit(tl, (pad_x + cw * i, cyy + int(32 * s)))
+                tl = self.ellip("small", names[i], cw - int(8 * s), DIM)
+                layer.blit(tl, (cx, cyy + int(32 * s)))
         finally:
             self.screen = sub
         layer.set_alpha(int(255 * e))
