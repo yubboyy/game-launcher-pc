@@ -2395,6 +2395,23 @@ class Launcher:
         return img.subsurface(((nw - size[0]) // 2, int((nh - size[1]) * anchor_y), size[0], size[1])).copy()
 
     @staticmethod
+    def fit_art(img, size, anchor_y=0.5):
+        """Gambar utuh tanpa terpotong: bila rasio beda jauh, tampilkan penuh di tengah dengan latar versi buram gambar itu sendiri."""
+        iw, ih = img.get_size()
+        tw, th = size
+        if abs((iw / ih) / (tw / th) - 1) < 0.12:
+            return Launcher.fill_crop(img, size, anchor_y)
+        bg = Launcher.fill_crop(img, size, 0.5)
+        sw, sh = max(6, tw // 14), max(6, th // 14)
+        bg = pygame.transform.smoothscale(pygame.transform.smoothscale(bg, (sw, sh)), (tw, th))   # buram halus
+        bg.fill((118, 118, 128), special_flags=pygame.BLEND_RGB_MULT)                              # sedikit digelapkan
+        sc = min(tw / iw, th / ih)
+        nw, nh = max(1, int(iw * sc + 0.5)), max(1, int(ih * sc + 0.5))
+        fg = pygame.transform.smoothscale(img, (nw, nh))
+        bg.blit(fg, ((tw - nw) // 2, (th - nh) // 2))
+        return bg
+
+    @staticmethod
     def rounded(surf, r):
         mask = pygame.Surface(surf.get_size(), pygame.SRCALPHA)
         pygame.draw.rect(mask, (255, 255, 255, 255), mask.get_rect(), border_radius=r)
@@ -2431,7 +2448,7 @@ class Launcher:
         key = ("tile", g["id"], px)
         if key not in self.cache:
             src = self.load(g.get("cover")) or self.load(g.get("hero"))
-            img = self.fill_crop(src, (px, px), 0.12) if src else self.gen_art(g, (px, px))
+            img = self.fit_art(src, (px, px), 0.12) if src else self.gen_art(g, (px, px))
             self.cache[key] = self.rounded(img, max(6, int(px * 0.12)))
         return self.cache[key]
 
@@ -2439,7 +2456,7 @@ class Launcher:
         key = ("cover", g["id"], w, h)
         if key not in self.cache:
             src = self.load(g.get("cover")) or self.load(g.get("hero"))
-            img = self.fill_crop(src, (w, h), 0.2) if src else self.gen_art(g, (w, h))
+            img = self.fit_art(src, (w, h), 0.2) if src else self.gen_art(g, (w, h))
             self.cache[key] = self.rounded(img, int(10 * self.s))
         return self.cache[key]
 
