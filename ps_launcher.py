@@ -1412,6 +1412,20 @@ def icon(name, size, color=(255, 255, 255)):
         line((8, 10.5), (8, 14.5), 1.8)
         pygame.draw.circle(s, (0, 0, 0, 0), P(16, 11), int(1.2 * u))
         pygame.draw.circle(s, (0, 0, 0, 0), P(18, 13.5), int(1.2 * u))
+    elif name == "padps":                     # siluet controller ala DualSense (tampak depan)
+        pygame.draw.rect(s, c, (*P(1.2, 5.2), int(21.6 * u), int(9.6 * u)), border_radius=int(4.8 * u))
+        pygame.draw.rect(s, c, (*P(1.2, 9.0), int(7.4 * u), int(12.4 * u)), border_radius=int(3.7 * u))
+        pygame.draw.rect(s, c, (*P(15.4, 9.0), int(7.4 * u), int(12.4 * u)), border_radius=int(3.7 * u))
+        pygame.draw.rect(s, clear, (*P(9.4, 6.4), int(5.2 * u), int(3.0 * u)), border_radius=int(1.1 * u))   # touchpad
+        # D-pad
+        pygame.draw.rect(s, clear, (*P(4.7, 9.3), int(1.0 * u), int(3.4 * u)), border_radius=int(0.4 * u))
+        pygame.draw.rect(s, clear, (*P(3.5, 10.5), int(3.4 * u), int(1.0 * u)), border_radius=int(0.4 * u))
+        # tombol aksi
+        for bx, by in ((18.3, 9.3), (18.3, 12.5), (16.7, 10.9), (19.9, 10.9)):
+            pygame.draw.circle(s, clear, P(bx, by), int(0.75 * u))
+        # stik analog
+        pygame.draw.circle(s, clear, P(8.6, 14.0), int(1.7 * u))
+        pygame.draw.circle(s, clear, P(15.4, 14.0), int(1.7 * u))
     elif name == "star":
         pts = []
         for k in range(10):
@@ -2427,7 +2441,7 @@ class Launcher:
         self.ctrl_joy_ids.add(iid)
         if not silent:
             self.sounds.play("select")
-            self.notify(_("Controller terhubung") + " · " + name, "gamepad", (60, 220, 130))
+            self.notify(_("Controller terhubung") + " · " + name, "padps", (60, 220, 130))
 
     def pad_removed(self, iid):
         pad = self.pads.pop(iid, None)
@@ -2442,7 +2456,7 @@ class Launcher:
             except Exception:
                 pass
             self.sounds.play("back")
-            self.notify(_("Controller terputus") + " · " + pad["name"], "gamepad", (255, 150, 70))
+            self.notify(_("Controller terputus") + " · " + pad["name"], "padps", (255, 150, 70))
 
     def pad_battery(self, pad):
         try:
@@ -2572,7 +2586,7 @@ class Launcher:
                 name = _("Tidak ada controller")
                 line2 = _("Hubungkan lewat USB atau Bluetooth")
             layer.blit(ring, ring.get_rect(center=(cx0, cy0)))
-            ic = icon("gamepad", int(D * 0.42), WHITE if pads else DIM)
+            ic = icon("padps", int(D * 0.46), WHITE if pads else DIM)
             layer.blit(ic, ic.get_rect(center=(cx0, cy0 + int(4 * s))))
             if pads:
                 n = self.text("small", "1", WHITE)
@@ -3413,7 +3427,7 @@ class Launcher:
                 pygame.draw.circle(self.screen, (40, 200, 90), (r.right - int(12 * s), r.bottom - int(12 * s)), int(7 * s))
                 pygame.draw.circle(self.screen, BG_DARK, (r.right - int(12 * s), r.bottom - int(12 * s)), int(7 * s), max(1, int(2 * s)))
             else:
-                ic = icon({"search": "search", "settings": "gear", "power": "power", "panel": "gamepad"}[name], size, col)
+                ic = icon({"search": "search", "settings": "gear", "power": "power", "panel": "padps"}[name], size, col)
                 self.screen.blit(ic, ic.get_rect(center=r.center))
                 if name == "panel" and self.pads:      # titik hijau = ada controller terhubung
                     pygame.draw.circle(self.screen, (40, 200, 90), (r.right - int(14 * s), r.top + int(14 * s)), int(6 * s))
