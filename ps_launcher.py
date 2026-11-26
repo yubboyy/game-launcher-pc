@@ -1316,6 +1316,29 @@ def icon(name, size, color=(255, 255, 255)):
         pygame.draw.circle(s, c, P(cx, cy), int(r * u))
         pygame.draw.circle(s, clear, P(cx, cy), int((r - w) * u))
 
+    def pad_shape(ox, oy, k):
+        R = [(12, 7.1), (14.5, 6.0), (17.2, 5.1), (19.8, 5.9), (21.8, 8.6), (22.9, 12.6), (22.7, 16.6),
+             (21.6, 19.2), (19.6, 19.8), (18.0, 18.4), (16.8, 15.9), (15.0, 14.4), (12, 13.9)]
+        pts = R + [(24 - x, y) for x, y in reversed(R[1:-1])]
+        n = len(pts)
+        out = []
+        for i in range(n):                                   # Catmull-Rom tertutup -> kurva mulus
+            p0, p1, p2, p3 = pts[(i - 1) % n], pts[i], pts[(i + 1) % n], pts[(i + 2) % n]
+            for t in [j / 10 for j in range(10)]:
+                t2, t3 = t * t, t * t * t
+                out.append(tuple(0.5 * ((2 * p1[m]) + (-p0[m] + p2[m]) * t + (2 * p0[m] - 5 * p1[m] + 4 * p2[m] - p3[m]) * t2
+                                        + (-p0[m] + 3 * p1[m] - 3 * p2[m] + p3[m]) * t3) for m in (0, 1)))
+        T = lambda x, y: P(ox + x * k, oy + y * k)
+        pygame.draw.polygon(s, c, [T(x, y) for x, y in out])
+        # D-pad (plus) di kiri
+        dx, dy, arm, th = 6.9, 10.5, 2.4, 0.95
+        for (x0, y0, x1, y1) in ((dx - th, dy - arm, dx + th, dy + arm), (dx - arm, dy - th, dx + arm, dy + th)):
+            pygame.draw.rect(s, clear, (*T(x0, y0), int((x1 - x0) * k * u), int((y1 - y0) * k * u)), border_radius=max(1, int(0.35 * k * u)))
+        # empat tombol bulat di kanan
+        bx, by, o = 17.1, 10.5, 1.75
+        for ex, ey in ((0, -o), (0, o), (-o, 0), (o, 0)):
+            pygame.draw.circle(s, clear, T(bx + ex, by + ey), max(1, int(1.08 * k * u)))
+
     if name == "search":
         ring(10, 10, 7, 2.3)
         line((15.2, 15.2), (20.5, 20.5), 2.6)
@@ -1403,40 +1426,15 @@ def icon(name, size, color=(255, 255, 255)):
         for gx in range(3):
             for gy in range(2):
                 pygame.draw.rect(s, c, (*P(3 + gx * 4.3, 3 + gy * 4.3), int(3.2 * u), int(3.2 * u)), border_radius=int(0.6 * u))
-        rr = lambda x, y, w, h, r, col=c: pygame.draw.rect(s, col, (*P(x, y), int(w * u), int(h * u)), border_radius=int(r * u))
-        rr(7.2, 12.2, 15.8, 6.2, 3.1)                                                   # gamepad mini
-        line((10.2, 15.2), (8.9, 21.0), 4.4)
-        line((20.0, 15.2), (21.3, 21.0), 4.4)
-        rr(10.0, 13.3, 1.2, 3.4, 0.6, clear)
-        rr(8.9, 14.4, 3.4, 1.2, 0.6, clear)
-        pygame.draw.circle(s, clear, P(19.2, 13.9), int(0.8 * u))
-        pygame.draw.circle(s, clear, P(19.2, 16.7), int(0.8 * u))
+        pad_shape(6.8, 7.7, 0.72)                                   # gamepad mini
     elif name == "gamepad":
         pygame.draw.rect(s, c, (*P(2, 7), int(20 * u), int(11 * u)), border_radius=int(5.5 * u))
         line((6, 12.5), (10, 12.5), 1.8)
         line((8, 10.5), (8, 14.5), 1.8)
         pygame.draw.circle(s, (0, 0, 0, 0), P(16, 11), int(1.2 * u))
         pygame.draw.circle(s, (0, 0, 0, 0), P(18, 13.5), int(1.2 * u))
-    elif name == "padps":                     # gamepad logo kita, versi vektor halus satu warna
-        rr = lambda x, y, w, h, r, col=c: pygame.draw.rect(s, col, (*P(x, y), int(w * u), int(h * u)), border_radius=int(r * u))
-        for (x1, x2) in ((5.0, 9.0), (15.0, 19.0)):                                   # tombol bahu
-            line((x1, 4.7), (x2, 4.7), 2.7)
-        rr(2.0, 6.0, 20.0, 8.6, 4.3)                                                  # badan
-        line((6.1, 10.8), (4.3, 18.9), 5.9)                                           # gagang
-        line((17.9, 10.8), (19.7, 18.9), 5.9)
-        # cekungan halus di tepi atas badan, di antara bahu
-        pygame.draw.ellipse(s, clear, (*P(9.4, 5.4), int(5.2 * u), int(1.5 * u)))
-        # D-pad: plus dengan sudut membulat
-        rr(5.35, 8.2, 1.8, 4.9, 0.8, clear)
-        rr(3.8, 9.75, 4.9, 1.8, 0.8, clear)
-        # tombol pilih/mulai
-        rr(9.5, 10.3, 2.0, 1.0, 0.5, clear)
-        rr(12.5, 10.3, 2.0, 1.0, 0.5, clear)
-        # empat tombol aksi (bulat)
-        for bx, by in ((17.95, 8.35), (17.95, 11.95), (16.15, 10.15), (19.75, 10.15)):
-            pygame.draw.circle(s, clear, P(bx, by), int(0.92 * u))
-        # lekuk kecil di antara gagang
-        pygame.draw.ellipse(s, clear, (*P(9.6, 13.7), int(4.8 * u), int(1.9 * u)))
+    elif name == "padps":                     # gamepad klasik: siluet mulus (spline), D-pad & 4 tombol bulat
+        pad_shape(0.0, 0.0, 1.0)
     elif name == "star":
         pts = []
         for k in range(10):
