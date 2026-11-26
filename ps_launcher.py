@@ -3344,7 +3344,7 @@ class Launcher:
                 ("library", _("Baca game dari SSD/HDD/flashdisk"), lambda: on_off(self.cfg.get("auto_drives", True)), self.toggle_drives),
                 ("eye", _("Tampilkan game tersembunyi"), lambda: _("Ya") if self.cfg.get("show_hidden") else _("Tidak"), self.toggle_hidden),
                 ("rocket", _("Buka saat Windows menyala"), lambda: on_off(startup_link().exists()), self.toggle_startup),
-                ("gamepad", _("Panggil dari dalam game"), lambda: _("Tombol PS / Share+Options"), None),
+                ("padps", _("Panggil dari dalam game"), lambda: _("Tombol PS / Share+Options"), None),
                 ("monitor", _("Mode konsol"), lambda: on_off(self.cfg.get("console_mode")), self.toggle_console),
                 ("key", _("SteamGridDB API key"), lambda: _("Terpasang") if self.cfg.get("steamgriddb_api_key") else _("Belum diisi"), self.open_key_input),
                 ("store", _("Dapatkan API key (browser)"), None, lambda: open_path("https://www.steamgriddb.com/profile/preferences/api")),
@@ -3368,7 +3368,7 @@ class Launcher:
             most = max(self.all_games, key=lambda x: x["playtime"], default=None)
             recent = max(self.all_games, key=lambda x: x["last"], default=None)
             items = [
-                ("gamepad", _("Jumlah game"), lambda: str(len(self.all_games)), None),
+                ("padps", _("Jumlah game"), lambda: str(len(self.all_games)), None),
                 ("clock", _("Statistik bermain"), None, lambda: self.open_menu("stats")),
                 ("clock", _("Total waktu bermain"), lambda: human_time(total), None),
                 ("play", _("Paling sering dimainkan"), lambda: most["display"] if most and most["playtime"] else "-", None),
@@ -4845,7 +4845,7 @@ class Launcher:
                        "Dimainkan": "Game yang dimainkan 3 minggu terakhir muncul di sini",
                        "Tamat": "Tandai status Tamat lewat tombol ··· pada game"}.get(self.TABS[self.tab], "")
                 t2 = self.text("small", _(tip), DIM)
-                self.screen.blit(icon({"Favorit": "star", "Tamat": "flag"}.get(self.TABS[self.tab], "gamepad"), int(56 * self.s), SOFT),
+                self.screen.blit(icon({"Favorit": "star", "Tamat": "flag"}.get(self.TABS[self.tab], "padps"), int(56 * self.s), SOFT),
                                  icon("star", int(56 * self.s)).get_rect(center=(self.W // 2, self.H // 2 - int(70 * self.s))))
                 self.screen.blit(t, t.get_rect(center=(self.W // 2, self.H // 2)))
                 self.screen.blit(t2, t2.get_rect(center=(self.W // 2, self.H // 2 + int(50 * self.s))))
