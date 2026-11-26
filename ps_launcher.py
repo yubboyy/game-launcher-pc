@@ -1040,57 +1040,200 @@ def parse_bkv(b):
     return node()
 
 
+_BKV_MEMO = {}
+
+
+def parse_bkv_file(path):
+    """parse_bkv dengan memo berdasarkan waktu ubah file (hindari parse ulang tiap detik)."""
+    key = str(path)
+    mt = Path(path).stat().st_mtime
+    m = _BKV_MEMO.get(key)
+    if m and m[0] == mt:
+        return m[1]
+    d = parse_bkv(Path(path).read_bytes())
+    _BKV_MEMO[key] = (mt, d)
+    return d
+
+
 _ACH_CACHE = {}
+_ACH_DIR = CACHE_DIR / "ach"
+_ach_q = queue.Queue()
+_ach_started = False
+_ach_pending = set()
+TIERS = [("platinum", (120, 220, 255)), ("gold", (255, 205, 70)), ("silver", (205, 210, 222)), ("bronze", (205, 127, 80))]
+
+
+def tier_of(pct):
+    """Tingkat trofi menurut kelangkaan global (Steam tidak punya Platinum/Emas/Perak/Perunggu)."""
+    if pct is None:
+        return None
+    return 0 if pct < 5 else 1 if pct < 15 else 2 if pct < 40 else 3
+
+
+def _ach_fetch_schema(appid):
+    """Skema + kelangkaan trofi dari halaman komunitas Steam (publik, tanpa API key)."""
+    r = urllib.request.urlopen(urllib.request.Request(
+        f"https://steamcommunity.com/stats/{appid}/achievements?l=english", headers=UA), timeout=25)
+    t = r.read().decode("utf-8", "replace")
+    t = re.sub(r'\\(["\\])', r"\1", t)           # buka escape string JS -> JSON mentah
+    dec = json.JSONDecoder()
+    i = t.find('"groups":[', t.find(f'"appid":{appid},'))
+    if i < 0:
+        raise ValueError("skema tidak ditemukan")
+    groups, _ = dec.raw_decode(t[i + len('"groups":'):])
+    j = t.find('"percentages":{')
+    pcts = dec.raw_decode(t[j + len('"percentages":'):])[0] if j >= 0 else {}
+    items = []
+    for gr in groups:
+        for a in gr.get("achievements", []):
+            if a.get("archived"):
+                continue
+            k = str(a.get("internal_key"))
+            pc = pcts.get(k)
+            items.append({"api": a.get("api_name"), "name": a.get("name", ""), "desc": a.get("description", ""),
+                          "hidden": bool(a.get("hidden")), "pct": round(pc, 1) if isinstance(pc, (int, float)) else None})
+    return items
+
+
+def _ach_worker():
+    while True:
+        appid = _ach_q.get()
+        try:
+            _ACH_DIR.mkdir(parents=True, exist_ok=True)
+            f = _ACH_DIR / f"{appid}.json"
+            try:
+                items = _ach_fetch_schema(appid)
+                write_json(f, {"ts": time.time(), "items": items})
+            except Exception as e:
+                print("ach net:", appid, e)
+                old = read_json(f, None)
+                write_json(f, {"ts": time.time() - 13 * 86400, "items": (old or {}).get("items", []), "fail": True})
+            _ACH_CACHE.pop(appid, None)          # paksa hitung ulang di draw berikutnya
+        finally:
+            _ach_pending.discard(appid)
+            time.sleep(0.4)
+
+
+def ach_request(appid):
+    global _ach_started
+    appid = str(appid)
+    if appid in _ach_pending:
+        return
+    _ach_pending.add(appid)
+    if not _ach_started:
+        _ach_started = True
+        threading.Thread(target=_ach_worker, daemon=True).start()
+    _ach_q.put(appid)
+
+
+def local_unlocks(appid):
+    """Trofi terbuka dari file lokal pelapis Steam: {api_name: unix_time}. Hanya membaca."""
+    out = {}
+    pub = Path(os.environ.get("PUBLIC", r"C:\Users\Public")) / "Documents" / "Steam"
+    app = os.environ.get("APPDATA", "")
+    for ini in list(pub.glob(f"*/{appid}/achievements.ini")):
+        try:
+            cur = None
+            for ln in ini.read_text("utf-8", "replace").splitlines():
+                ln = ln.strip()
+                if ln.startswith("[") and ln.endswith("]"):
+                    cur = ln[1:-1]
+                    out.setdefault(cur, 0) if cur != "SteamAchievements" else None
+                elif cur and cur != "SteamAchievements" and ln.lower().startswith("achieved=") and ln.endswith("1"):
+                    out[cur] = out.get(cur) or 1
+                elif cur and ln.lower().startswith("unlocktime="):
+                    try:
+                        out[cur] = int(ln.split("=", 1)[1])
+                    except ValueError:
+                        pass
+            out = {k: v for k, v in out.items() if v}
+        except Exception as e:
+            print("ach ini:", e)
+    for d in ("Goldberg SteamEmu Saves", "GSE Saves"):
+        f = Path(app) / d / appid / "achievements.json"
+        if f.exists():
+            try:
+                for k, v in json.loads(f.read_text("utf-8", "replace")).items():
+                    if isinstance(v, dict) and v.get("earned"):
+                        out[k] = int(v.get("earned_time") or 1)
+            except Exception as e:
+                print("ach json:", e)
+    return out
 
 
 def ach_for(steam_path, appid, max_age=5.0):
-    """Ringkasan trofi satu game: {'total','unlocked','items'} atau None bila belum ada datanya."""
-    if not steam_path or not appid:
+    """Ringkasan trofi: {'total','unlocked','items','tiers'} atau None bila tak ada data sama sekali.
+    Skema+kelangkaan: halaman komunitas Steam (di-cache). Terbuka: cache Steam lokal + file pelapis lokal."""
+    if not appid:
         return None
     appid = str(appid)
     now = time.time()
     ent = _ACH_CACHE.get(appid)
     if ent and now - ent["chk"] < max_age:
         return ent["res"]
-    d = Path(steam_path) / "appcache" / "stats"
     try:
-        schema_p = d / f"UserGameStatsSchema_{appid}.bin"
-        stats = sorted(d.glob(f"UserGameStats_*_{appid}.bin"), key=lambda p: p.stat().st_mtime, reverse=True)
-        if not schema_p.exists() or not stats:
-            _ACH_CACHE[appid] = {"chk": now, "res": None, "sm": None, "um": None}
-            return None
-        sm, um = schema_p.stat().st_mtime, stats[0].stat().st_mtime
-        if ent and ent["sm"] == sm and ent["um"] == um:
-            ent["chk"] = now
-            return ent["res"]
-        schema = parse_bkv(schema_p.read_bytes())
-        root = schema.get(appid) or next(iter(schema.values()), {})
-        cache = parse_bkv(stats[0].read_bytes()).get("cache", {})
-        items = []
-        for sid, st in (root.get("stats") or {}).items():
-            bits = st.get("bits") if isinstance(st, dict) else None
-            if not isinstance(bits, dict):
-                continue
-            user = cache.get(sid, {}) if isinstance(cache.get(sid), dict) else {}
-            times = user.get("AchievementTimes", {}) if isinstance(user.get("AchievementTimes"), dict) else {}
-            data = user.get("data", 0) if isinstance(user.get("data"), int) else 0
-            for bit, a in bits.items():
-                try:
-                    bi = int(bit)
-                except ValueError:
+        net = read_json(_ACH_DIR / f"{appid}.json", None)
+        if (not net) or now - net.get("ts", 0) > 14 * 86400:
+            ach_request(appid)
+        schema = [dict(x) for x in (net or {}).get("items", [])]
+        got = {}                                           # api_name -> waktu
+        # --- cache Steam lokal (bit achievement)
+        d = Path(steam_path) / "appcache" / "stats" if steam_path else None
+        local_items = []
+        if d and (d / f"UserGameStatsSchema_{appid}.bin").exists():
+            stats = sorted(d.glob(f"UserGameStats_*_{appid}.bin"), key=lambda p: p.stat().st_mtime, reverse=True)
+            sch = parse_bkv_file(d / f"UserGameStatsSchema_{appid}.bin")
+            root = sch.get(appid) or next(iter(sch.values()), {})
+            cache = parse_bkv_file(stats[0]).get("cache", {}) if stats else {}
+            for sid, st in (root.get("stats") or {}).items():
+                bits = st.get("bits") if isinstance(st, dict) else None
+                if not isinstance(bits, dict):
                     continue
-                disp = a.get("display", {}) if isinstance(a, dict) else {}
-                ts = times.get(bit, 0)
-                got = bool(ts) or bool((data >> bi) & 1)
-                items.append({"id": a.get("name", f"{sid}.{bit}"), "name": disp.get("name", a.get("name", "")),
-                              "desc": disp.get("desc", ""), "hidden": bool(a.get("hidden") or disp.get("hidden")),
-                              "got": got, "time": int(ts) if ts else 0})
-        res = {"total": len(items), "unlocked": sum(1 for i in items if i["got"]), "items": items}
-        _ACH_CACHE[appid] = {"chk": now, "res": res, "sm": sm, "um": um}
+                user = cache.get(sid) if isinstance(cache.get(sid), dict) else {}
+                times = user.get("AchievementTimes") if isinstance(user.get("AchievementTimes"), dict) else {}
+                data = user.get("data") if isinstance(user.get("data"), int) else 0
+                for bit, a in bits.items():
+                    if not (isinstance(a, dict) and str(bit).isdigit()):
+                        continue
+                    disp = a.get("display", {}) if isinstance(a.get("display"), dict) else {}
+                    api = a.get("name", f"{sid}.{bit}")
+                    ts = times.get(bit, 0)
+                    local_items.append({"api": api, "name": disp.get("name", api), "desc": disp.get("desc", ""),
+                                        "hidden": bool(a.get("hidden") or disp.get("hidden")), "pct": None})
+                    if ts or (data >> int(bit)) & 1:
+                        got[api] = int(ts) or 1
+        got.update({k: v for k, v in local_unlocks(appid).items() if k not in got})
+        if not schema:
+            schema = local_items
+        else:                                              # lengkapi nama dari skema lokal jika ada
+            names = {x["api"]: x for x in local_items}
+        if not schema and not got:
+            res = None
+        else:
+            known = {x["api"] for x in schema}
+            items = []
+            for x in schema:
+                x["got"] = x["api"] in got
+                x["time"] = got.get(x["api"], 0) if x["got"] else 0
+                items.append(x)
+            for api, ts in got.items():                    # terbuka tapi tidak ada di skema (belum terunduh)
+                if api not in known:
+                    items.append({"api": api, "name": api.replace("_", " ").title(), "desc": "", "hidden": False,
+                                  "pct": None, "got": True, "time": ts})
+            total = len(schema) if schema else None
+            tiers = [0, 0, 0, 0]
+            for x in items:
+                tt = tier_of(x.get("pct"))
+                if x["got"] and tt is not None:
+                    tiers[tt] += 1
+            have_pct = any(x.get("pct") is not None for x in items)
+            res = {"total": total, "unlocked": sum(1 for x in items if x["got"]), "items": items,
+                   "tiers": tiers if have_pct else None}
+        _ACH_CACHE[appid] = {"chk": now, "res": res}
         return res
     except Exception as e:
         print("ach:", appid, e)
-        _ACH_CACHE[appid] = {"chk": now, "res": None, "sm": None, "um": None}
+        _ACH_CACHE[appid] = {"chk": now, "res": None}
         return None
 
 
@@ -1316,6 +1459,14 @@ def icon(name, size, color=(255, 255, 255)):
 # ============================================================================
 # SUARA UI (disintesis, tanpa file)
 # ============================================================================
+class NullSounds:
+    enabled = True
+    ok = False
+
+    def play(self, name):
+        pass
+
+
 class Sounds:
     def __init__(self, enabled):
         self.enabled = enabled
@@ -1415,7 +1566,13 @@ class Launcher:
     TAB_LABELS = {"Folder": "PC"}   # nama tampilan tab (nama internal tetap)
 
     def __init__(self, cfg):
-        pygame.init()
+        # hanya modul yang dibutuhkan untuk menampilkan jendela; font & suara menyusul di thread latar
+        pygame.display.init()
+        pygame.font.init()
+        try:
+            pygame.joystick.init()
+        except Exception:
+            pass
         self.cfg = cfg
         LANG["code"] = cfg.get("language", "id")
         icon_png = SCRIPT_DIR / "gamepad.png"
@@ -1425,7 +1582,14 @@ class Launcher:
             except Exception:
                 pass
         pygame.display.set_caption("Game Launcher")
-        self.sounds = Sounds(cfg.get("ui_sounds", True))
+        self.t0 = time.time()
+        self.cache = {}
+        self.open_window()
+        self.instant_frame()               # jendela langsung berisi latar (bukan layar hitam)
+        self.sounds = NullSounds()
+        self._prep_done = False
+        self._snd_ready = False
+        threading.Thread(target=self._prep_worker, daemon=True).start()
         self.controllers = {}
         self.ctrl_joy_ids = set()
         self.pads = {}              # instance_id -> {"name", "ctrl", "joy"}
@@ -1456,11 +1620,10 @@ class Launcher:
         self.toast = None
         self.axis_state = {}
         self.t0 = time.time()
-        self.setup_display()
         self.boot()
 
     # ---------------------------------------------------------------- setup
-    def setup_display(self):
+    def open_window(self):
         self.fps_cap = 120
         flags, size = (pygame.FULLSCREEN, (0, 0)) if self.cfg.get("fullscreen", True) else (0, (1600, 900))
         self.screen = None
@@ -1475,11 +1638,24 @@ class Launcher:
             self.screen = pygame.display.set_mode(size, flags)
         self.W, self.H = self.screen.get_size()
         self.s = s = min(self.W / 1920, self.H / 1080)
+        self.tile = int(104 * s)
+        self.tile_sel = int(168 * s)
+        self.gap = int(12 * s)
+        self.left = int(96 * s)
+        self.row_y = int(126 * s)
+        self.cache = {}
+        self.scroll = 0.0
+        self.scales = {}
+        self.bg_cur = self.bg_prev = self.bg_for = None
+        self.bg_fade = 1.0
+
+    def load_fonts(self):
+        s = self.s
         ui = "Segoe UI,SF Pro Display,Helvetica,Arial"
         sb = "Segoe UI Semibold,Segoe UI,Arial"
         light = "Segoe UI Light,Segoe UI,Arial"
         black = "Segoe UI Black,Arial Black,Arial"
-        self.f = {
+        f = {
             "tab": font("Segoe UI Bold,Segoe UI,Arial", 36 * s, True),
             "tab_dim": font(light, 36 * s),
             "clock": font(light, 40 * s),
@@ -1502,17 +1678,44 @@ class Launcher:
             "toast": font(ui, 26 * s),
             "initial": font(black, 46 * s, True),
         }
-        self.tile = int(104 * s)
-        self.tile_sel = int(168 * s)
-        self.gap = int(12 * s)
-        self.left = int(96 * s)
-        self.row_y = int(126 * s)
-        self.cache = {}
-        self.scroll = 0.0
-        self.scales = {}
-        self.bg_cur = self.bg_prev = self.bg_for = None
-        self.bg_fade = 1.0
+        self.f = f
+
+    def setup_display(self):
+        """Dipakai saat ganti layar penuh/jendela: buka ulang jendela + font + vinyet."""
+        self.open_window()
+        self.load_fonts()
         self.vignette = self.make_vignette()
+        self._prep_done = True
+
+    def instant_frame(self):
+        """Bingkai pertama secepat mungkin: gradasi biru senada layar loading (tanpa teks/font)."""
+        W, H = self.W, self.H
+        sw, sh = 48, 27
+        small = pygame.Surface((sw, sh))
+        for y in range(sh):
+            t = y / (sh - 1)
+            small.fill((int(lerp(14, 3, t)), int(lerp(30, 6, t)), int(lerp(78, 20, t))), (0, y, sw, 1))
+        self._quick_bg = pygame.transform.smoothscale(small, (W, H)).convert()
+        self.screen.blit(self._quick_bg, (0, 0))
+        pygame.display.flip()
+
+    def _prep_worker(self):
+        """Pekerjaan berat di thread latar saat layar loading sudah tampil: font, suara, latar bawaan."""
+        try:
+            self.load_fonts()
+        except Exception as e:
+            print("fonts:", e)
+        self._prep_done = True
+        try:
+            snd = Sounds(self.cfg.get("ui_sounds", True))
+            self.sounds = snd
+            self._snd_ready = True
+        except Exception as e:
+            print("sounds:", e)
+        try:
+            self.default_bg()
+        except Exception as e:
+            print("bg:", e)
 
     # ---------------------------------------------------------------- layar loading
     def boot(self):
@@ -1538,12 +1741,15 @@ class Launcher:
                 self._logo = self._logo.subsurface(bb).copy()
         except Exception:
             self._logo = icon("gamepad", 256)
-        self.sounds.play("boot")
+        import gc
+        gc.collect()
+        gc.disable()                  # tanpa jeda GC di tengah animasi
         self.sp_init()
-        t0 = time.time()
+        t0 = time.perf_counter()
         last = t0
         skip = False
         prepared = False
+        booted = False
         warm = []
         while True:
             for e in pygame.event.get():
@@ -1558,13 +1764,17 @@ class Launcher:
                 elif e.type == pygame.KEYDOWN or e.type == getattr(pygame, "CONTROLLERBUTTONDOWN", -1) \
                         or e.type == getattr(pygame, "JOYBUTTONDOWN", -1):
                     skip = True
-            now = time.time()
+            now = time.perf_counter()
             el = now - t0
             dt = min(0.05, now - last)
             last = now
-            done = not th.is_alive()
+            if not booted and self._snd_ready:
+                booted = True
+                self.sounds.play("boot")
+            done = not th.is_alive() and self._prep_done
             if done and not prepared:
                 prepared = True
+                self.vignette = self.make_vignette()
                 self.rescan(first=True, data=result.get("data"))
                 warm = self.warm_tasks()
             self.draw_splash(el, done, dt)
@@ -1614,6 +1824,7 @@ class Launcher:
             pygame.display.flip()
             self.clock.tick(self.fps_cap)
         self.t0 = time.time()
+        gc.enable()
 
     def warm_tasks(self):
         """Daftar pekerjaan kecil untuk 'memanaskan' beranda selagi layar loading tampil."""
@@ -1664,7 +1875,7 @@ class Launcher:
             pygame.draw.circle(glow, (60, 140, 255, max(1, int(7 * (1 - k / 48) ** 1.3))), (r, r), int(r * k / 48))
         self._sp_glow = glow
         # huruf judul
-        self._sp_glyphs = [self.text("tab", ch) for ch in "Game Launcher"]
+        self._sp_glyphs = None            # dibuat begitu font siap (font dimuat di thread latar)
         # titik partikel awal
         for _i in range(40):
             self._sp["parts"].append(self.sp_particle(True))
@@ -1735,7 +1946,20 @@ class Launcher:
         W, H = self.W, self.H
         ease = lambda x: 1 - (1 - max(0.0, min(1.0, x))) ** 3
         smooth = lambda x: (lambda t: t * t * (3 - 2 * t))(max(0.0, min(1.0, x)))
-        self.screen.blit(self.default_bg(), (0, 0))
+        full = self.cache.get(("bg", "__default__"))
+        if full is None:
+            self.screen.blit(self._quick_bg, (0, 0))
+        else:
+            if "bg_t" not in sp:
+                sp["bg_t"] = el
+            ka = smooth((el - sp["bg_t"]) / 0.7)
+            if ka < 1:
+                self.screen.blit(self._quick_bg, (0, 0))
+                full.set_alpha(int(255 * ka))
+                self.screen.blit(full, (0, 0))
+                full.set_alpha(255)
+            else:
+                self.screen.blit(full, (0, 0))
         mx, my = pygame.mouse.get_pos()
         k = 1 - math.exp(-dt * 7)                       # peredam bergantung waktu (bukan frame)
         sp["mx"] += (mx - sp["mx"]) * k
@@ -1811,12 +2035,16 @@ class Launcher:
                 self.sp_ring(rp[0], rp[1], (6 + 170 * e) * s, 110 * (1 - rp[2]) ** 1.4, max(1, int(2 * s)))
         sp["ripples"] = live
         # --- judul huruf demi huruf
-        glyphs = self._sp_glyphs
+        if self._sp_glyphs is None and self._prep_done:
+            self._sp_glyphs = [self.text("tab", ch) for ch in "Game Launcher"]
+            sp["gt"] = max(0.5, el)
+        glyphs = self._sp_glyphs or []
         tw = sum(g.get_width() for g in glyphs)
         x = cx - tw / 2
         ty = cy + logo.get_height() / 2 + 40 * s
+        g0 = sp.get("gt", 0.5)
         for i, g in enumerate(glyphs):
-            kk = ease((el - 0.5 - i * 0.05) / 0.5)
+            kk = ease((el - g0 - i * 0.05) / 0.5)
             if kk > 0:
                 g.set_alpha(int(255 * kk))
                 self.screen.blit(g, (int(x), int(ty + (1 - kk) * 18 * s)))
@@ -1844,9 +2072,10 @@ class Launcher:
             tmp.blit(mask, (0, 0), special_flags=pygame.BLEND_RGBA_MIN)
             bar.blit(tmp, (0, 0))
             self.screen.blit(bar, (bx, by))
-            m = self.text("small", _("Menyiapkan beranda…") if done else _("Memindai game…"), DIM)
-            m.set_alpha(int(255 * la))
-            self.screen.blit(m, m.get_rect(center=(int(cx), by + int(36 * s))))
+            if self._prep_done:
+                m = self.text("small", _("Menyiapkan beranda…") if done else _("Memindai game…"), DIM)
+                m.set_alpha(int(255 * la))
+                self.screen.blit(m, m.get_rect(center=(int(cx), by + int(36 * s))))
 
     # ---------------------------------------------------------------- data
     def rescan(self, first=False, force_art=False, data=None):
@@ -3405,42 +3634,52 @@ class Launcher:
             card.blit(self.ellip("small", _("Buka game ini lewat Steam sekali agar tersinkron"), cw - px * 2, DIM),
                       (px, int(88 * s)))
             return
-        if not ach["total"]:
-            card.blit(self.text("card", _("Tidak ada trofi di game ini"), SOFT), (px, int(66 * s)))
-            return
         u, tot = ach["unlocked"], ach["total"]
-        full = u >= tot
         gold = (255, 205, 70)
-        cnt = self.text("card_h", f"{u} / {tot}", WHITE)
+        # kanan atas: terbuka / total
+        head = f"{u} / {tot}" if tot else _("Terbuka {}").format(u)
+        cnt = self.text("card_h", head, WHITE)
         card.blit(cnt, (cw - px - cnt.get_width(), int(20 * s)))
-        bw, bh = cw - px * 2, int(14 * s)
-        by = int(66 * s)
-        pygame.draw.rect(card, (70, 76, 96, 255), (px, by, bw, bh), border_radius=bh // 2)
-        fw = int(bw * u / tot)
-        if fw > 0:
-            fw = max(fw, bh)
-            seg = pygame.Surface((fw, bh), pygame.SRCALPHA)
-            for xx in range(fw):
-                k = xx / max(1, fw)
-                pygame.draw.line(seg, (255, int(215 - 50 * k), int(80 - 30 * k)), (xx, 0), (xx, bh))
-            mask = pygame.Surface((fw, bh), pygame.SRCALPHA)
-            pygame.draw.rect(mask, (255, 255, 255, 255), (0, 0, fw, bh), border_radius=bh // 2)
-            seg.blit(mask, (0, 0), special_flags=pygame.BLEND_RGBA_MIN)
-            card.blit(seg, (px, by))
-        if full:
-            card.blit(icon("check", int(22 * s), gold), (px, int(92 * s)))
-            card.blit(self.text("small", _("Selesai 100%"), gold), (px + int(30 * s), int(92 * s)))
+        # baris tingkat ala PS5 (jumlah terbuka per tingkat kelangkaan)
+        if ach.get("tiers"):
+            colw = (cw - px * 2) // 4
+            for i, (nm, col) in enumerate(TIERS):
+                cx = px + colw * i
+                card.blit(icon("trophy", int(30 * s), col), (cx, int(60 * s)))
+                v = self.text("card_h", str(ach["tiers"][i]), WHITE)
+                card.blit(v, (cx + int(40 * s), int(60 * s) + (int(30 * s) - v.get_height()) // 2))
+            by = int(108 * s)
         else:
-            card.blit(self.text("small", _("Terbuka {}").format(u) + "   ·   " + _("Terkunci {}").format(tot - u), DIM),
-                      (px, int(92 * s)))
-            pc = self.text("small", f"{u * 100 // tot}%", SOFT)
-            card.blit(pc, (cw - px - pc.get_width(), int(92 * s)))
-        got = sorted((i for i in ach["items"] if i["got"] and i["time"]), key=lambda i: -i["time"])
+            by = int(66 * s)
+        if tot:
+            bw, bh = cw - px * 2, int(12 * s)
+            pygame.draw.rect(card, (70, 76, 96, 255), (px, by, bw, bh), border_radius=bh // 2)
+            fw = int(bw * u / tot)
+            if fw > 0:
+                fw = max(fw, bh)
+                seg = pygame.Surface((fw, bh), pygame.SRCALPHA)
+                for xx in range(fw):
+                    k = xx / max(1, fw)
+                    pygame.draw.line(seg, (255, int(215 - 50 * k), int(80 - 30 * k)), (xx, 0), (xx, bh))
+                mask = pygame.Surface((fw, bh), pygame.SRCALPHA)
+                pygame.draw.rect(mask, (255, 255, 255, 255), (0, 0, fw, bh), border_radius=bh // 2)
+                seg.blit(mask, (0, 0), special_flags=pygame.BLEND_RGBA_MIN)
+                card.blit(seg, (px, by))
+            ty = by + bh + int(10 * s)
+            if u >= tot:
+                card.blit(icon("check", int(20 * s), gold), (px, ty))
+                card.blit(self.text("small", _("Selesai 100%"), gold), (px + int(28 * s), ty))
+            else:
+                if not ach.get("tiers"):
+                    card.blit(self.text("small", _("Terbuka {}").format(u) + "   ·   " + _("Terkunci {}").format(tot - u), DIM), (px, ty))
+                pc = self.text("small", f"{u * 100 // tot}%", SOFT)
+                card.blit(pc, (cw - px - pc.get_width(), ty))
+        got = sorted((i for i in ach["items"] if i["got"] and i["time"] > 1), key=lambda i: -i["time"])
         if got:
-            card.blit(self.text("small", _("Terbaru"), DIM), (px, int(132 * s)))
+            yy = by + int(66 * s)
+            card.blit(self.text("small", _("Terbaru"), DIM), (px, yy))
             nm = self.ellip("card", ach_text(got[0]["name"]), cw - px * 2, WHITE)
-            card.blit(nm, (px, int(158 * s)))
-            card.blit(self.text("small", datetime.fromtimestamp(got[0]["time"]).strftime("%d %b %Y"), DIM), (px, int(192 * s)))
+            card.blit(nm, (px, yy + int(26 * s)))
 
     def shot_thumb(self, path, w, h):
         key = ("shot", str(path), w, h)
