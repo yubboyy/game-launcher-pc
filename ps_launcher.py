@@ -1233,6 +1233,7 @@ def font(names, size, bold=False):
 class Launcher:
     TABS = ["Semua", "Favorit", "Dimainkan", "Tamat", "Steam", "Folder"]
     TOP_ICONS = ["search", "settings", "power", "profile"]
+    TAB_LABELS = {"Folder": "PC"}   # nama tampilan tab (nama internal tetap)
 
     def __init__(self, cfg):
         pygame.init()
@@ -1574,6 +1575,46 @@ class Launcher:
 
     def text(self, key, s, color=WHITE):
         return self.f[key].render(str(s), True, color)
+
+    def ellip(self, key, text, max_w, color=WHITE):
+        """Render teks; kalau terlalu panjang dipotong rapi dengan '…' di akhir."""
+        f = self.f[key]
+        text = str(text)
+        if f.size(text)[0] <= max_w:
+            return f.render(text, True, color)
+        lo, hi = 0, len(text)
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if f.size(text[:mid].rstrip() + "…")[0] <= max_w:
+                lo = mid
+            else:
+                hi = mid - 1
+        return f.render(text[:lo].rstrip() + "…", True, color)
+
+    def ellip_path(self, key, path, max_w, color=WHITE):
+        """Path panjang dipendekkan di TENGAH: C:\\Users\\…\\Game Steam\\Nama Game."""
+        f = self.f[key]
+        path = str(path)
+        if f.size(path)[0] <= max_w:
+            return f.render(path, True, color)
+        sep = "\\" if "\\" in path else "/"
+        parts = [p for p in path.split(sep) if p]
+        head = parts[0] + sep if parts else ""
+        if path.startswith(sep):
+            head = sep + head
+        tail = []
+        for p in reversed(parts[1:]):
+            cand = head + "…" + sep + sep.join([p] + tail)
+            if f.size(cand)[0] <= max_w or not tail:
+                tail.insert(0, p)
+                if f.size(cand)[0] > max_w:
+                    break
+            else:
+                break
+        out = head + "…" + sep + sep.join(tail)
+        if f.size(out)[0] <= max_w:
+            return f.render(out, True, color)
+        return self.ellip(key, "…" + sep + tail[-1] if tail else path, max_w, color)
 
     def fit(self, surf, max_w):
         if surf.get_width() <= max_w:
@@ -2262,7 +2303,7 @@ class Launcher:
         x, y = self.left, int(40 * s)
         for i, name in enumerate(self.TABS):
             active = i == self.tab
-            t = self.text("tab" if active else "tab_dim", _(name), WHITE if active else DIM)
+            t = self.text("tab" if active else "tab_dim", _(self.TAB_LABELS.get(name, name)), WHITE if active else DIM)
             r = pygame.Rect(x, y, t.get_width(), t.get_height())
             if self.zone == "top" and self.top_index == i and not self.overlay:
                 self.focus_ring(r.inflate(int(30 * s), int(12 * s)), int(12 * s))
@@ -2422,7 +2463,10 @@ class Launcher:
             parts = re.split(r"\s*[:\-–—]\s+", clean, maxsplit=1)
             main = parts[0].upper()
             second = parts[1].upper() if len(parts) > 1 else ""
-            lines = Launcher.wrap(main, self.f["title"], int(self.W * 0.5))[:2]
+            lines = Launcher.wrap(main, self.f["title"], int(self.W * 0.5))
+            if len(lines) > 2:                       # sisa judul pindah ke subjudul, tidak hilang
+                second = (" ".join(lines[1:]) + (" " + second if second else "")).strip()
+                lines = lines[:1]
             lh = self.f["title"].get_linesize()
             sub_h = self.f["subtitle"].get_linesize() if second else 0
             y = base - len(lines) * lh - sub_h
@@ -2481,11 +2525,13 @@ class Launcher:
             card.blit(self.text("card_h", head, SOFT), (int(62 * s), int(20 * s)))
             cx = int(62 * s)
             for label, val in rows[:2]:
-                t = self.fit(self.text("card", val), int(cw * 0.42) if len(rows) > 1 else cw - cx - int(24 * s))
+                t = self.ellip("card", val, int(cw * 0.42) if len(rows) > 1 else cw - cx - int(24 * s))
                 l = self.text("small", label, DIM)
                 if len(rows) == 1:
                     card.blit(l, (int(24 * s), int(62 * s)))
-                    card.blit(self.fit(self.text("card", val), cw - int(48 * s)), (int(24 * s), int(88 * s)))
+                    is_path = head == _("Lokasi")
+                    vt = (self.ellip_path if is_path else self.ellip)("card", val, cw - int(48 * s))
+                    card.blit(vt, (int(24 * s), int(88 * s)))
                 else:
                     card.blit(l, (int(24 * s) + (cx - int(62 * s)), int(62 * s)))
                     card.blit(t, (int(24 * s) + (cx - int(62 * s)), int(88 * s)))
@@ -2551,13 +2597,13 @@ class Launcher:
             surf.blit(self.avatar_img(int(48 * s)), (int(26 * s), int(28 * s)))
         else:
             surf.blit(icon(ov["icon"], int(36 * s), SOFT), (int(32 * s), int(36 * s)))
-        surf.blit(self.fit(self.text("menu_h", ov["title"]), w - int(160 * s)), (int(84 * s), int(30 * s)))
+        surf.blit(self.ellip("menu_h", ov["title"], w - int(170 * s)), (int(84 * s), int(30 * s)))
         if len(items) > fit:
             pos = self.text("small", f"{ov['i'] + 1}/{len(items)}", DIM)
             surf.blit(pos, (w - pos.get_width() - int(30 * s), int(42 * s)))
         pygame.draw.line(surf, (255, 255, 255, 30), (int(28 * s), head_h - int(12 * s)), (w - int(28 * s), head_h - int(12 * s)))
         if ov.get("note"):
-            surf.blit(self.fit(self.text("small", ov["note"], (255, 190, 120)), w - int(120 * s)), (int(84 * s), int(74 * s)))
+            surf.blit(self.ellip("small", ov["note"], w - int(120 * s), (255, 190, 120)), (int(84 * s), int(74 * s)))
         ov["rects"] = []
         y = head_h
         for i in range(start, start + fit):
@@ -2570,10 +2616,10 @@ class Launcher:
             surf.blit(icon(ic, int(30 * s), col), (r.x + int(20 * s), r.centery - int(15 * s)))
             vt = None
             if value:
-                vt = self.fit(self.text("menu_v", value(), (70, 72, 84) if focused else DIM), int(w * 0.36))
+                vt = self.ellip("menu_v", value(), int(w * 0.36), (70, 72, 84) if focused else DIM)
                 surf.blit(vt, (r.right - vt.get_width() - int(24 * s), r.centery - vt.get_height() // 2))
             max_l = r.w - int(94 * s) - (vt.get_width() + int(30 * s) if vt else 0)
-            lt = self.fit(self.text("menu", label, col), max_l)
+            lt = self.ellip("menu", label, max_l, col)
             surf.blit(lt, (r.x + int(70 * s), r.centery - lt.get_height() // 2))
             ov["rects"].append((i, r.move(panel.x, panel.y)))
             y += row_h
@@ -2663,7 +2709,7 @@ class Launcher:
                 self.screen.blit(icon("eye_off", int(28 * s)), (rect.right - int(40 * s), rect.y + int(10 * s)))
             if i == ov["i"]:
                 self.focus_ring(rect.inflate(int(12 * s), int(12 * s)), int(14 * s), 4)
-            name = self.fit(self.text("grid", g["display"], WHITE if i == ov["i"] else SOFT), cw)
+            name = self.ellip("grid", g["display"], cw, WHITE if i == ov["i"] else SOFT)
             self.screen.blit(name, (rect.x, rect.bottom + int(12 * s)))
             ov["rects"].append((i, rect))
         self.screen.set_clip(None)
