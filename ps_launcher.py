@@ -2444,11 +2444,14 @@ class Launcher:
             surf.blit(t, t.get_rect(center=(w // 2, int(hh * 0.46))))
         return surf
 
+    TILE_AR = 1.5          # tinggi/lebar kotak game = rasio cover Steam (2:3), jadi cover tampil utuh tanpa dipotong
+
     def tile_img(self, g, px):
+        ph = int(px * self.TILE_AR)
         key = ("tile", g["id"], px)
         if key not in self.cache:
             src = self.load(g.get("cover")) or self.load(g.get("hero"))
-            img = self.fit_art(src, (px, px), 0.12) if src else self.gen_art(g, (px, px))
+            img = self.fit_art(src, (px, ph), 0.12) if src else self.gen_art(g, (px, ph))
             self.cache[key] = self.rounded(img, max(6, int(px * 0.12)))
         return self.cache[key]
 
@@ -3789,10 +3792,11 @@ class Launcher:
     def library_tile(self, px, focused):
         key = ("libtile", "lib", px, focused)
         if key not in self.cache:
-            surf = pygame.Surface((px, px), pygame.SRCALPHA)
+            ph = int(px * self.TILE_AR)
+            surf = pygame.Surface((px, ph), pygame.SRCALPHA)
             pygame.draw.rect(surf, (36, 38, 48, 240), surf.get_rect(), border_radius=int(px * 0.12))
             ic = icon("library", int(px * 0.5))
-            surf.blit(ic, ic.get_rect(center=(px // 2, px // 2)))
+            surf.blit(ic, ic.get_rect(center=(px // 2, ph // 2)))
             self.cache[key] = surf
         return self.cache[key]
 
@@ -3813,7 +3817,7 @@ class Launcher:
             px = int(self.tile * cur)
             if x > self.W + 50 or x + px < -60:
                 continue
-            r = pygame.Rect(int(x), self.row_y, px, px)
+            r = pygame.Rect(int(x), self.row_y, px, int(px * self.TILE_AR))
             img = self.library_tile(px, i == self.index) if i == n else self.tile_img(self.games[i], px)
             self.screen.blit(img, r)
             if i < n and self.games[i]["id"] in self.cfg.get("favorites", []):
@@ -3834,7 +3838,7 @@ class Launcher:
                 self.focus_ring(r.inflate(int(10 * s), int(10 * s)), int(px * 0.15), 4 if i == self.index else 3)
             self.hit.append(("tile", i, r))
         if sel_rect:
-            ly = self.row_y + self.tile + int(16 * s)
+            ly = sel_rect.bottom - int(52 * s)
             lx = sel_rect.right + int(20 * s)
             if self.index == n:
                 self.shadow_text("sel", _("Pustaka Game"), (lx, ly), off=2)
@@ -4407,7 +4411,7 @@ class Launcher:
             a = int(255 * min(1, (7 - (time.time() - self.t0)) / 1.5))
             t = self.text("small", _("← → pilih    ↑ ↓ pindah area    Enter mainkan    Ctrl+F cari    Esc menu"), DIM)
             t.set_alpha(a)
-            self.screen.blit(t, t.get_rect(topright=(self.W - int(80 * self.s), self.row_y + self.tile + int(20 * self.s))))
+            self.screen.blit(t, t.get_rect(topright=(self.W - int(80 * self.s), self.row_y + int(self.tile * self.TILE_AR) + int(20 * self.s))))
         self.draw_toast()
 
     def run(self):
