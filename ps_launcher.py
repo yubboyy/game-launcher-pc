@@ -1339,6 +1339,9 @@ class Launcher:
         logo_path = next((p for p in (SCRIPT_DIR / "gamepad_512.png", SCRIPT_DIR / "gamepad.png") if p.exists()), None)
         try:
             self._logo = pygame.image.load(str(logo_path)).convert_alpha() if logo_path else icon("gamepad", 256)
+            bb = self._logo.get_bounding_rect()
+            if bb.w > 0 and bb.h > 0:
+                self._logo = self._logo.subsurface(bb).copy()
         except Exception:
             self._logo = icon("gamepad", 256)
         self.sounds.play("boot")
@@ -1381,8 +1384,9 @@ class Launcher:
             pygame.draw.circle(glow, (60, 140, 255, int(9 * a * (1 - k / 16) ** 1.2)), (r, r), int(r * k / 16))
         self.screen.blit(glow, (cx - r, cy - r))
         # logo: muncul perlahan sambil membesar sedikit
-        size = int(230 * s * (0.86 + 0.14 * a))
-        logo = pygame.transform.smoothscale(self._logo, (size, size))
+        size = int(380 * s * (0.86 + 0.14 * a))
+        lw, lh = self._logo.get_size()
+        logo = pygame.transform.smoothscale(self._logo, (size, max(1, round(size * lh / lw))))
         logo.set_alpha(int(255 * a))
         self.screen.blit(logo, logo.get_rect(center=(cx, cy)))
         # nama program
@@ -1390,7 +1394,7 @@ class Launcher:
         if ta > 0:
             t = self.text("tab", "Game Launcher")
             t.set_alpha(int(255 * ta))
-            self.screen.blit(t, t.get_rect(center=(cx, cy + size // 2 + int(56 * s))))
+            self.screen.blit(t, t.get_rect(center=(cx, cy + logo.get_height() // 2 + int(56 * s))))
         # indikator memuat (titik berdenyut ala konsol)
         la = ease((el - 0.8) / 0.4)
         if la > 0:
