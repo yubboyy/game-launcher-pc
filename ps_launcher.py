@@ -18,6 +18,7 @@ import json
 import math
 import os
 import queue
+import random
 import re
 import subprocess
 import sys
@@ -1723,12 +1724,13 @@ def icon(name, size, color=(255, 255, 255)):
         pygame.draw.rect(s, c, (*P(3, 6), int(18 * u), int(12 * u)), border_radius=int(2.5 * u))
         pygame.draw.rect(s, clear, (*P(5, 8), int(14 * u), int(4.5 * u)), border_radius=int(1 * u))
         pygame.draw.circle(s, clear, P(17, 15), int(1.3 * u))
-    elif name == "usb":                       # flashdisk: konektor di kiri, badan membulat di kanan, lubang gantungan
-        pygame.draw.rect(s, c, (*P(1.8, 8.8), int(8 * u), int(6.4 * u)), border_radius=int(1 * u))
-        pygame.draw.rect(s, clear, (*P(3.4, 10.4), int(2.2 * u), int(1.2 * u)))
-        pygame.draw.rect(s, clear, (*P(3.4, 12.4), int(2.2 * u), int(1.2 * u)))
-        pygame.draw.rect(s, c, (*P(9.2, 6.2), int(13 * u), int(11.6 * u)), border_radius=int(3 * u))
-        pygame.draw.circle(s, clear, P(18.6, 12), int(1.7 * u))
+    elif name == "usb":                       # flashdisk: lubang gantungan kiri, badan memanjang membulat, konektor USB kanan dengan 2 lubang
+        pygame.draw.rect(s, c, (*P(1.0, 8.4), int(5.8 * u), int(7.2 * u)), border_radius=int(2.2 * u))
+        pygame.draw.rect(s, clear, (*P(2.6, 10.0), int(2.6 * u), int(4.0 * u)), border_radius=int(1.0 * u))
+        pygame.draw.rect(s, c, (*P(5.0, 6.9), int(12.4 * u), int(10.2 * u)), border_radius=int(2.6 * u))
+        pygame.draw.rect(s, c, (*P(17.0, 9.0), int(6.0 * u), int(6.0 * u)), border_radius=int(0.7 * u))
+        pygame.draw.rect(s, clear, (*P(19.3, 10.1), int(1.5 * u), int(1.3 * u)), border_radius=int(0.3 * u))
+        pygame.draw.rect(s, clear, (*P(19.3, 12.6), int(1.5 * u), int(1.3 * u)), border_radius=int(0.3 * u))
     elif name == "folder":
         pygame.draw.polygon(s, c, [P(2.5, 5), P(9.5, 5), P(11.5, 7.5), P(21.5, 7.5), P(21.5, 19.5), P(2.5, 19.5)])
         pygame.draw.rect(s, clear, (*P(4.3, 10), int(15.4 * u), int(7.7 * u)), border_radius=int(1 * u))
@@ -4065,35 +4067,54 @@ class Launcher:
 
     # ---------------------------------------------------------------- render
     def default_bg(self):
-        """Latar bawaan ala PS5: gradasi biru gelap + cahaya lembut & gelombang tipis."""
+        """Latar bawaan ala PS5: biru malam dalam, cahaya lembut (gaussian, tanpa cincin), pita gelombang halus & bokeh tipis."""
         key = ("bg", "__default__")
         if key in self.cache:
             return self.cache[key]
         W, H = self.bg_size()
-        sw, sh = max(64, W // 6), max(40, H // 6)          # digambar kecil lalu diperbesar = blur halus
-        small = pygame.Surface((sw, sh))
+        k = 6
+        sw, sh = max(64, W // k), max(40, H // k)
+        asp = W / H
+        glows = [(0.80, 0.18, 0.34, (45, 115, 255), 0.95), (0.08, 0.95, 0.42, (105, 60, 225), 0.55),
+                 (0.50, 0.80, 0.26, (0, 160, 255), 0.30), (1.0, 0.85, 0.30, (35, 80, 210), 0.45),
+                 (0.30, 0.10, 0.30, (60, 90, 230), 0.22)]
+        waves = [(0.055, 0.70, 0.0, 0.050, (110, 175, 255), 0.30), (0.045, 0.76, 1.3, 0.038, (150, 130, 255), 0.22),
+                 (0.065, 0.83, 2.4, 0.060, (80, 150, 255), 0.18)]
+        wy = []
+        for amp, off, ph, th, col, st in waves:
+            wy.append([off + amp * math.sin(x / sw * math.pi * 2 + ph) + 0.4 * amp * math.sin(x / sw * math.pi * 5 + ph * 2) for x in range(sw)])
+        buf = bytearray(sw * sh * 3)
+        i = 0
         for y in range(sh):
-            t = y / sh
-            small.fill((int(lerp(14, 3, t)), int(lerp(30, 6, t)), int(lerp(78, 20, t))), (0, y, sw, 1))
-        glow = pygame.Surface((sw, sh), pygame.SRCALPHA)
-        for cx, cy, r, col in [(0.78, 0.22, 0.55, (40, 110, 255, 70)), (0.15, 0.85, 0.5, (90, 60, 200, 55)),
-                               (0.55, 0.65, 0.35, (0, 160, 255, 35)), (0.95, 0.9, 0.4, (30, 70, 180, 45))]:
-            layer = pygame.Surface((sw, sh), pygame.SRCALPHA)
-            steps = 24
-            for k in range(steps, 0, -1):                   # banyak lapisan tipis = cahaya tanpa garis
-                a = max(1, int(col[3] * (1 - k / steps) ** 1.5 / 3))
-                pygame.draw.circle(layer, (*col[:3], a), (int(cx * sw), int(cy * sh)), max(1, int(r * sw * k / steps)))
-            glow.blit(layer, (0, 0))
-        small.blit(glow, (0, 0))
-        img = pygame.transform.smoothscale(small, (W, H)).convert()
-        # gelombang tipis digambar di resolusi penuh (anti-alias) agar halus
-        waves = pygame.Surface((W, H), pygame.SRCALPHA)
-        for j, (amp, off, a) in enumerate([(0.05, 0.64, 46), (0.04, 0.71, 32), (0.06, 0.79, 22)]):
-            for t in range(10):                             # pita lembut: beberapa garis berdekatan
-                pts = [(x, H * (off + amp * math.sin(x / W * math.pi * 2 + j * 1.3)) + t * 2.2 * self.s)
-                       for x in range(0, W + 8, 8)]
-                pygame.draw.aalines(waves, (140, 190, 255, max(2, int(a * (1 - t / 10)))), False, pts)
-        img.blit(waves, (0, 0))
+            fy = y / sh
+            r0, g0, b0 = lerp(11, 3, fy), lerp(26, 6, fy), lerp(78, 20, fy)
+            for x in range(sw):
+                fx = x / sw
+                r, g, b = r0, g0, b0
+                for gx, gy, rad, col, st in glows:
+                    d2 = ((fx - gx) * asp) ** 2 + (fy - gy) ** 2
+                    v = math.exp(-d2 / (rad * rad * 0.55)) * st
+                    r += col[0] * v * 0.80
+                    g += col[1] * v * 0.80
+                    b += col[2] * v * 0.80
+                for (amp, off, ph, th, col, st), ys in zip(waves, wy):
+                    d = (fy - ys[x]) / th
+                    v = math.exp(-d * d) * st * (0.55 + 0.45 * math.sin(fx * math.pi * 1.6 + ph))
+                    r += col[0] * v * 0.70
+                    g += col[1] * v * 0.70
+                    b += col[2] * v * 0.70
+                buf[i] = min(255, int(r))
+                buf[i + 1] = min(255, int(g))
+                buf[i + 2] = min(255, int(b))
+                i += 3
+        small = pygame.image.frombuffer(bytes(buf), (sw, sh), "RGB")
+        mid = pygame.transform.smoothscale(small, (sw * 3, sh * 3))          # dua tahap = interpolasi lebih halus
+        img = pygame.transform.smoothscale(mid, (W, H)).convert()
+        rnd = random.Random(7)                                                  # bokeh sangat tipis
+        for _ in range(16):
+            d = int(rnd.uniform(40, 150) * self.s)
+            glow = radial_glow((d * 2, d * 2), (d, d), d * 0.9, (150, 190, 255), rnd.randint(10, 24))
+            img.blit(glow, (rnd.randint(0, W) - d, rnd.randint(0, int(H * 0.8)) - d))
         dither(img)
         self.cache[key] = img
         return img
