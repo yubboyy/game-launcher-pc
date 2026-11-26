@@ -1232,6 +1232,47 @@ def font(names, size, bold=False):
     return pygame.font.SysFont(names, max(8, int(size)), bold=bold)
 
 
+def strip_logo_bg(surf):
+    """Hapus latar putih/hitam polos pada logo (yang terhubung ke tepi gambar) agar tampil transparan."""
+    try:
+        from PIL import Image, ImageChops, ImageDraw, ImageFilter
+        w, h = surf.get_size()
+        im = Image.frombytes("RGBA", (w, h), pygame.image.tobytes(surf, "RGBA"))
+        a = im.getchannel("A")
+        if a.getextrema()[0] < 250:  # sudah punya transparansi
+            return surf
+        rgb = im.convert("RGB")
+        corners = [rgb.getpixel(c) for c in ((0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1))]
+        if all(min(c) >= 215 for c in corners):
+            pass
+        elif all(max(c) <= 40 for c in corners):
+            pass
+        else:
+            return surf
+        mark = (255, 0, 255)
+        work = rgb.copy()
+        pts = [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1),
+               (w // 2, 0), (w // 2, h - 1), (0, h // 2), (w - 1, h // 2)]
+        for pt in pts:
+            if work.getpixel(pt) != mark:
+                ImageDraw.floodfill(work, pt, mark, thresh=48)
+        r, g, b = work.split()
+        hit = ImageChops.multiply(ImageChops.multiply(r.point(lambda v: 255 if v == 255 else 0),
+                                                      g.point(lambda v: 255 if v == 0 else 0)),
+                                  b.point(lambda v: 255 if v == 255 else 0))
+        if hit.getextrema()[1] == 0:
+            return surf
+        alpha = hit.point(lambda v: 0 if v else 255)
+        alpha = alpha.filter(ImageFilter.MinFilter(3)).filter(ImageFilter.GaussianBlur(0.8))
+        im.putalpha(alpha)
+        out = pygame.image.frombytes(im.tobytes(), (w, h), "RGBA").convert_alpha()
+        return out
+    except Exception as e:
+        print("strip_logo_bg:", e)
+        return surf
+
+
+
 class Launcher:
     TABS = ["Semua", "Favorit", "Dimainkan", "Tamat", "Steam", "Folder"]
     TOP_ICONS = ["search", "settings", "power", "profile"]
@@ -1638,6 +1679,7 @@ class Launcher:
         if key not in self.cache:
             src = self.load(g.get("logo"))
             if src:
+                src = strip_logo_bg(src)
                 sc = min(max_w / src.get_width(), max_h / src.get_height())
                 src = pygame.transform.smoothscale(src, (max(1, int(src.get_width() * sc)), max(1, int(src.get_height() * sc))))
             self.cache[key] = src
