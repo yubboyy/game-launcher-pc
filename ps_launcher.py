@@ -2278,11 +2278,44 @@ class Launcher:
                 return
 
     # ---------------------------------------------------------------- render
+    def default_bg(self):
+        """Latar bawaan ala PS5: gradasi biru gelap + cahaya lembut & gelombang tipis."""
+        key = ("bg", "__default__")
+        if key in self.cache:
+            return self.cache[key]
+        W, H = self.W, self.H
+        sw, sh = max(64, W // 6), max(40, H // 6)          # digambar kecil lalu diperbesar = blur halus
+        small = pygame.Surface((sw, sh))
+        for y in range(sh):
+            t = y / sh
+            small.fill((int(lerp(14, 3, t)), int(lerp(30, 6, t)), int(lerp(78, 20, t))), (0, y, sw, 1))
+        glow = pygame.Surface((sw, sh), pygame.SRCALPHA)
+        for cx, cy, r, col in [(0.78, 0.22, 0.55, (40, 110, 255, 70)), (0.15, 0.85, 0.5, (90, 60, 200, 55)),
+                               (0.55, 0.65, 0.35, (0, 160, 255, 35)), (0.95, 0.9, 0.4, (30, 70, 180, 45))]:
+            layer = pygame.Surface((sw, sh), pygame.SRCALPHA)
+            steps = 24
+            for k in range(steps, 0, -1):                   # banyak lapisan tipis = cahaya tanpa garis
+                a = max(1, int(col[3] * (1 - k / steps) ** 1.5 / 3))
+                pygame.draw.circle(layer, (*col[:3], a), (int(cx * sw), int(cy * sh)), max(1, int(r * sw * k / steps)))
+            glow.blit(layer, (0, 0))
+        small.blit(glow, (0, 0))
+        img = pygame.transform.smoothscale(small, (W, H)).convert()
+        # gelombang tipis digambar di resolusi penuh (anti-alias) agar halus
+        waves = pygame.Surface((W, H), pygame.SRCALPHA)
+        for j, (amp, off, a) in enumerate([(0.05, 0.64, 46), (0.04, 0.71, 32), (0.06, 0.79, 22)]):
+            for t in range(10):                             # pita lembut: beberapa garis berdekatan
+                pts = [(x, H * (off + amp * math.sin(x / W * math.pi * 2 + j * 1.3)) + t * 2.2 * self.s)
+                       for x in range(0, W + 8, 8)]
+                pygame.draw.aalines(waves, (140, 190, 255, max(2, int(a * (1 - t / 10)))), False, pts)
+        img.blit(waves, (0, 0))
+        self.cache[key] = img
+        return img
+
     def draw_background(self, g):
-        gid = g["id"] if g else None
-        if gid and self.bg_for != gid:
+        gid = g["id"] if g else "__default__"
+        if self.bg_for != gid:
             self.bg_prev = self.bg_cur
-            self.bg_cur = self.bg_img(g)
+            self.bg_cur = self.bg_img(g) if g else self.default_bg()
             self.bg_for = gid
             self.bg_fade = 0.0
         self.screen.fill(BG_DARK)
@@ -2748,8 +2781,6 @@ class Launcher:
     def draw(self):
         self.hit = []
         g = self.sel if self.index < len(self.games) else None
-        if g is None and self.games:
-            g = self.games[-1]
         self.draw_background(g)
         self.draw_topbar()
         if not self.games:
@@ -2759,6 +2790,8 @@ class Launcher:
                        "Dimainkan": "Game yang dimainkan 3 minggu terakhir muncul di sini",
                        "Tamat": "Tandai status Tamat lewat tombol ··· pada game"}.get(self.TABS[self.tab], "")
                 t2 = self.text("small", _(tip), DIM)
+                self.screen.blit(icon({"Favorit": "star", "Tamat": "flag"}.get(self.TABS[self.tab], "gamepad"), int(56 * self.s), SOFT),
+                                 icon("star", int(56 * self.s)).get_rect(center=(self.W // 2, self.H // 2 - int(70 * self.s))))
                 self.screen.blit(t, t.get_rect(center=(self.W // 2, self.H // 2)))
                 self.screen.blit(t2, t2.get_rect(center=(self.W // 2, self.H // 2 + int(50 * self.s))))
             else:
