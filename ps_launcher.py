@@ -2009,6 +2009,10 @@ class Launcher:
         self.toast_q = []              # antrean toast (mis. beberapa trofi sekaligus)
         self._tro_seen = {}            # id game -> set trofi yang sudah diketahui
         self._tro_t = 0.0
+        self._dec_q = queue.Queue()      # antrean decode gambar di thread latar (cover/hero tetangga)
+        self._raw_pre = {}
+        self._dec_asked = set()
+        threading.Thread(target=self._decoder, daemon=True).start()
         self._auto_q = queue.Queue()   # hasil pindai otomatis dari thread pemantau folder
         self.boot()
         self.start_watcher()
@@ -2037,8 +2041,9 @@ class Launcher:
         self.cache = {}
         self.scroll = 0.0
         self.scales = {}
-        self.bg_cur = self.bg_prev = self.bg_for = None
+        self.bg_cur = self.bg_prev = self.bg_for = self.bg_snap = None
         self.bg_fade = 1.0
+        self.bg_pad = int(14 * s)         # latar dibuat lebih lebar agar gerak paralaks tidak menampakkan strip hitam di tepi
 
     def load_fonts(self):
         s = self.s
@@ -2615,14 +2620,36 @@ class Launcher:
         add_stat(gid, seconds)
 
     # ---------------------------------------------------------------- gambar
+    def _decoder(self):
+        while True:
+            k = self._dec_q.get()
+            try:
+                self._raw_pre[k] = pygame.image.load(k)
+            except Exception:
+                self._raw_pre[k] = None
+            self._dec_asked.discard(k)
+
+    def want(self, path):
+        """Minta thread latar men-decode gambar lebih dulu; True bila sudah siap dipakai tanpa menunggu."""
+        if not path:
+            return True
+        k = str(path)
+        if ("raw", k) in self.cache or k in self._raw_pre:
+            return True
+        if k not in self._dec_asked:
+            self._dec_asked.add(k)
+            self._dec_q.put(k)
+        return False
+
     def load(self, path):
         key = ("raw", str(path))
         if key not in self.cache:
             img = None
             if path:
                 try:
-                    img = pygame.image.load(str(path))
-                    img = img.convert_alpha() if str(path).lower().endswith(".png") else img.convert()
+                    k = str(path)
+                    img = self._raw_pre.pop(k) if k in self._raw_pre else pygame.image.load(k)
+                    img = img.convert_alpha() if k.lower().endswith(".png") else img.convert()
                 except Exception:
                     img = None
             self.cache[key] = img
@@ -2687,14 +2714,28 @@ class Launcher:
 
     TILE_AR = 1.5          # tinggi/lebar kotak game = rasio cover Steam (2:3), jadi cover tampil utuh tanpa dipotong
 
-    def tile_img(self, g, px):
-        ph = int(px * self.TILE_AR)
-        key = ("tile", g["id"], px)
+    def tile_base(self, g):
+        """Kotak game dirender SEKALI pada ukuran terpilih; ukuran lain didapat dengan skala cepat (bukan render ulang per frame)."""
+        key = ("tilebase", g["id"], self.tile_sel)
         if key not in self.cache:
+            px = self.tile_sel
+            ph = int(px * self.TILE_AR)
             src = self.load(g.get("cover")) or self.load(g.get("hero"))
             img = self.fit_art(src, (px, ph), 0.12) if src else self.gen_art(g, (px, ph))
             self.cache[key] = self.rounded(img, max(6, int(px * 0.12)))
         return self.cache[key]
+
+    def tile_img(self, g, px):
+        base = self.tile_base(g)
+        if px == base.get_width():
+            return base
+        key = ("tile", g["id"], px)
+        if key in self.cache:
+            return self.cache[key]
+        img = pygame.transform.smoothscale(base, (px, int(px * self.TILE_AR)))
+        if px == self.tile:                      # ukuran diam: simpan; ukuran sementara saat animasi: jangan menumpuk di cache
+            self.cache[key] = img
+        return img
 
     def cover_img(self, g, w, h):
         key = ("cover", g["id"], w, h)
@@ -2704,20 +2745,29 @@ class Launcher:
             self.cache[key] = self.rounded(img, int(10 * self.s))
         return self.cache[key]
 
-    def bg_img(self, g):
+    def bg_size(self):
+        return (self.W + 2 * self.bg_pad, self.H)
+
+    def bg_img(self, g, block=True):
         key = ("bg", g["id"])
         if key not in self.cache:
-            src = self.load(g.get("hero"))
+            hero, cover = g.get("hero"), g.get("cover")
+            if not block:
+                path = hero or cover
+                if path and not self.want(path):
+                    return None                       # belum selesai di-decode di thread latar: tampilkan latar lama dulu
+            size = self.bg_size()
+            src = self.load(hero)
             if src:
-                img = self.fill_crop(src, (self.W, self.H), 0.3)
+                img = self.fill_crop(src, size, 0.3)
             else:
-                cov = self.load(g.get("cover"))
+                cov = self.load(cover)
                 if cov:
-                    img = self.fill_crop(cov, (self.W, self.H), 0.25)
-                    small = pygame.transform.smoothscale(img, (max(1, self.W // 30), max(1, self.H // 30)))
-                    img = pygame.transform.smoothscale(small, (self.W, self.H))
+                    img = self.fill_crop(cov, size, 0.25)
+                    small = pygame.transform.smoothscale(img, (max(1, size[0] // 30), max(1, size[1] // 30)))
+                    img = pygame.transform.smoothscale(small, size)
                 else:
-                    img = self.gen_art(g, (self.W, self.H), big=True)
+                    img = self.gen_art(g, size, big=True)
             self.cache[key] = img.convert()
         return self.cache[key]
 
@@ -4013,7 +4063,7 @@ class Launcher:
         key = ("bg", "__default__")
         if key in self.cache:
             return self.cache[key]
-        W, H = self.W, self.H
+        W, H = self.bg_size()
         sw, sh = max(64, W // 6), max(40, H // 6)          # digambar kecil lalu diperbesar = blur halus
         small = pygame.Surface((sw, sh))
         for y in range(sh):
@@ -4045,19 +4095,71 @@ class Launcher:
     def draw_background(self, g):
         gid = g["id"] if g else "__default__"
         if self.bg_for != gid:
-            self.bg_prev = self.bg_cur
-            self.bg_cur = self.bg_img(g) if g else self.default_bg()
-            self.bg_for = gid
-            self.bg_fade = 0.0
+            nxt = (self.bg_img(g, block=self.bg_cur is None) if g else self.default_bg())
+            if nxt is not None:                                # None = gambar baru belum siap -> tetap tampilkan yang lama (tanpa layar hitam)
+                if self.bg_cur is None:
+                    self.bg_prev, self.bg_fade = None, 1.0
+                else:
+                    if self.bg_fade < 1:                       # ganti di tengah crossfade: bekukan tampilan sekarang agar tidak 'kedip gelap'
+                        if self.bg_snap is None or self.bg_snap.get_size() != self.bg_cur.get_size():
+                            self.bg_snap = pygame.Surface(self.bg_cur.get_size()).convert()
+                        snap = self.bg_snap
+                        if self.bg_prev is not snap:
+                            snap.fill(BG_DARK)
+                            if self.bg_prev is not None:
+                                snap.blit(self.bg_prev, (0, 0))
+                        self.bg_cur.set_alpha(int(255 * self.fade_ease()))
+                        snap.blit(self.bg_cur, (0, 0))
+                        self.bg_cur.set_alpha(255)
+                        self.bg_prev = snap
+                    else:
+                        self.bg_prev = self.bg_cur
+                        self.bg_prev.set_alpha(255)
+                    self.bg_fade = 0.0
+                self.bg_cur = nxt
+                self.bg_for = gid
         self.screen.fill(BG_DARK)
-        self.bg_fade = min(1.0, self.bg_fade + self.dt / 0.22)
-        dx = int(math.sin((time.time() - self.t0) * 0.08) * 12 * self.s)
+        self.bg_fade = min(1.0, self.bg_fade + self.dt / 0.30)
+        x = int(math.sin((time.time() - self.t0) * 0.08) * 12 * self.s) - self.bg_pad
         if self.bg_prev is not None and self.bg_fade < 1:
-            self.screen.blit(self.bg_prev, (dx, 0))
+            self.screen.blit(self.bg_prev, (x, 0))
         if self.bg_cur is not None:
-            self.bg_cur.set_alpha(int(255 * self.bg_fade))
-            self.screen.blit(self.bg_cur, (dx, 0))
+            self.bg_cur.set_alpha(255 if self.bg_fade >= 1 else int(255 * self.fade_ease()))
+            self.screen.blit(self.bg_cur, (x, 0))
         self.screen.blit(self.vignette, (0, 0))
+
+    def fade_ease(self):
+        t = min(1.0, max(0.0, self.bg_fade))
+        return t * t * (3 - 2 * t)
+
+    def warm_assets(self):
+        """Siapkan aset game di sekitar pilihan (decode di thread latar, render maks. 1 per frame) agar menggeser tidak tersendat."""
+        if not self.games or self.overlay or not self.focused:
+            return
+        n, s = len(self.games), self.s
+        order = [0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6, 7, 8]
+        for off in order:
+            i = self.index + off
+            if not 0 <= i < n:
+                continue
+            g = self.games[i]
+            for kind in ("cover", "hero", "logo"):
+                self.want(g.get(kind))
+        for off in order:
+            i = self.index + off
+            if not 0 <= i < n:
+                continue
+            g = self.games[i]
+            if ("tilebase", g["id"], self.tile_sel) not in self.cache and all(self.want(g.get(k)) for k in ("cover", "hero")):
+                self.tile_base(g)
+                return
+            if abs(off) <= 3 and ("bg", g["id"]) not in self.cache and self.bg_img(g, block=False) is not None:
+                return
+            if abs(off) <= 2 and g.get("logo") and self.want(g["logo"]):
+                lk = ("logo", g["id"], int(600 * s), int(220 * s))
+                if lk not in self.cache:
+                    self.logo_img(g, int(600 * s), int(220 * s))
+                    return
 
     def focus_ring(self, rect, radius, width=3):
         pygame.draw.rect(self.screen, WHITE, rect, width=max(2, int(width * self.s)), border_radius=radius)
@@ -4793,6 +4895,7 @@ class Launcher:
             self.dt = max(0.001, min(0.05, self.clock.get_time() / 1000.0)) if self.clock.get_time() else self.dt
             self.poll_pads()
             self.pump_holds()
+            self.warm_assets()
             self.poll_trophies()
             self.apply_auto_scan()
             self.pump_toasts()
