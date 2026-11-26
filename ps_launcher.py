@@ -1723,6 +1723,12 @@ def icon(name, size, color=(255, 255, 255)):
         pygame.draw.rect(s, c, (*P(3, 6), int(18 * u), int(12 * u)), border_radius=int(2.5 * u))
         pygame.draw.rect(s, clear, (*P(5, 8), int(14 * u), int(4.5 * u)), border_radius=int(1 * u))
         pygame.draw.circle(s, clear, P(17, 15), int(1.3 * u))
+    elif name == "usb":                       # flashdisk: konektor di kiri, badan membulat di kanan, lubang gantungan
+        pygame.draw.rect(s, c, (*P(1.8, 8.8), int(8 * u), int(6.4 * u)), border_radius=int(1 * u))
+        pygame.draw.rect(s, clear, (*P(3.4, 10.4), int(2.2 * u), int(1.2 * u)))
+        pygame.draw.rect(s, clear, (*P(3.4, 12.4), int(2.2 * u), int(1.2 * u)))
+        pygame.draw.rect(s, c, (*P(9.2, 6.2), int(13 * u), int(11.6 * u)), border_radius=int(3 * u))
+        pygame.draw.circle(s, clear, P(18.6, 12), int(1.7 * u))
     elif name == "folder":
         pygame.draw.polygon(s, c, [P(2.5, 5), P(9.5, 5), P(11.5, 7.5), P(21.5, 7.5), P(21.5, 19.5), P(2.5, 19.5)])
         pygame.draw.rect(s, clear, (*P(4.3, 10), int(15.4 * u), int(7.7 * u)), border_radius=int(1 * u))
@@ -3341,7 +3347,7 @@ class Launcher:
                 ("monitor", _("Mode layar"), lambda: _("Layar penuh") if self.cfg.get("fullscreen", True) else _("Jendela"), self.toggle_fullscreen),
                 ("sound", _("Suara navigasi"), lambda: on_off(self.cfg.get("ui_sounds", True)), self.toggle_sound),
                 ("image", _("Cari artwork otomatis"), lambda: on_off(self.cfg.get("auto_artwork", True)), self.toggle_art),
-                ("library", _("Baca game dari SSD/HDD/flashdisk"), lambda: on_off(self.cfg.get("auto_drives", True)), self.toggle_drives),
+                ("usb", _("Baca game dari SSD/HDD/flashdisk"), lambda: on_off(self.cfg.get("auto_drives", True)), self.toggle_drives),
                 ("eye", _("Tampilkan game tersembunyi"), lambda: _("Ya") if self.cfg.get("show_hidden") else _("Tidak"), self.toggle_hidden),
                 ("rocket", _("Buka saat Windows menyala"), lambda: on_off(startup_link().exists()), self.toggle_startup),
                 ("padps", _("Panggil dari dalam game"), lambda: _("Tombol PS / Share+Options"), None),
