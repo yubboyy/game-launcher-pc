@@ -2003,6 +2003,7 @@ class Launcher:
         self.overlay = None
         self.toast = None
         self.axis_state = {}
+        self.holds = {}           # arah yang sedang ditahan (stik/D-pad/keyboard) -> pengulangan otomatis
         self.t0 = time.time()
         self.dt = 1 / 60
         self.toast_q = []              # antrean toast (mis. beberapa trofi sekaligus)
@@ -2852,6 +2853,7 @@ class Launcher:
 
     def pad_removed(self, iid):
         pad = self.pads.pop(iid, None)
+        self.holds.clear()
         self.ctrl_joy_ids.discard(iid)
         self._low_warned.discard(iid)
         if pad:
@@ -3561,6 +3563,40 @@ class Launcher:
         self.notify(_("Folder game tidak ditemukan. Cek config.json"))
 
     # ---------------------------------------------------------------- input
+    # ---------------------------------------------------------------- tahan arah = ulang otomatis
+    HOLD_DELAY = 0.34
+
+    def hold_start(self, src, d, iv):
+        self.holds[src] = {"d": d, "iv": iv, "next": time.perf_counter() + self.HOLD_DELAY}
+
+    def hold_stop(self, src):
+        self.holds.pop(src, None)
+
+    def pump_holds(self):
+        if not self.holds:
+            return
+        if not self.focused:
+            self.holds.clear()
+            return
+        now = time.perf_counter()
+        pressed = None
+        for src, h in list(self.holds.items()):
+            if src[0] == "kb":
+                pressed = pressed or pygame.key.get_pressed()
+                if not pressed[src[1]]:
+                    self.holds.pop(src, None)
+                    continue
+            elif src[0] == "pad" and src[1] not in self.pad_down:
+                self.holds.pop(src, None)
+                continue
+            n = 0
+            while now >= h["next"] and n < 3:
+                self.nav(h["d"])
+                h["next"] += h["iv"]
+                n += 1
+            if now >= h["next"]:
+                h["next"] = now + h["iv"]
+
     def nav(self, d):
         """d: 'left' | 'right' | 'up' | 'down' | 'ok' | 'back' | 'l1' | 'r1'"""
         ov = self.overlay
@@ -3760,6 +3796,7 @@ class Launcher:
                 return True
         elif e.type == pygame.CONTROLLERBUTTONUP:
             self.pad_down.discard(e.button)
+            self.hold_stop(("pad", e.button))
             # Share/Create ditekan sebentar (tanpa Options) = screenshot
             if e.button == pygame.CONTROLLER_BUTTON_BACK and not self.combo_used and self.back_down_at \
                     and time.time() - self.back_down_at < 0.6:
@@ -3816,6 +3853,10 @@ class Launcher:
                     self.open_menu("profile")  # Esc di beranda = menu profil (berisi Keluar)
                 else:
                     self.nav(keymap[k])
+                    if keymap[k] in ("left", "right", "up", "down"):
+                        self.hold_start(("kb", k), keymap[k], 0.085)
+        elif e.type == pygame.KEYUP:
+            self.hold_stop(("kb", e.key))
         # ---- controller (pemetaan seragam PS/Xbox) ----
         elif e.type == pygame.CONTROLLERDEVICEADDED and sdl_controller:
             self.pad_added(e.device_index, silent=time.time() - self.started < 4)
@@ -3828,6 +3869,9 @@ class Launcher:
                  pygame.CONTROLLER_BUTTON_LEFTSHOULDER: "l1", pygame.CONTROLLER_BUTTON_RIGHTSHOULDER: "r1"}
             if e.button in m:
                 self.nav(m[e.button])
+                if m[e.button] in ("left", "right", "up", "down"):
+                    self.pad_down.add(e.button)
+                    self.hold_start(("pad", e.button), m[e.button], 0.10)
             elif e.button == pygame.CONTROLLER_BUTTON_GUIDE:
                 if ov and ov["type"] == "panel":
                     self.close_overlay()
@@ -3842,14 +3886,24 @@ class Launcher:
         elif e.type == pygame.CONTROLLERAXISMOTION and e.axis in (pygame.CONTROLLER_AXIS_LEFTX, pygame.CONTROLLER_AXIS_LEFTY):
             v = e.value / 32767
             key = e.axis
+            src = ("ax", key)
             if abs(v) < 0.35:
                 self.axis_state[key] = False
-            elif abs(v) > 0.7 and not self.axis_state.get(key):
-                self.axis_state[key] = True
+                self.hold_stop(src)
+            else:
                 if key == pygame.CONTROLLER_AXIS_LEFTX:
-                    self.nav("right" if v > 0 else "left")
+                    d = "right" if v > 0 else "left"
                 else:
-                    self.nav("down" if v > 0 else "up")
+                    d = "down" if v > 0 else "up"
+                # makin jauh stik didorong, makin cepat pengulangannya (0.20 dtk -> 0.08 dtk)
+                iv = 0.20 - 0.12 * min(1.0, max(0.0, (abs(v) - 0.7) / 0.3))
+                h = self.holds.get(src)
+                if abs(v) > 0.7 and (not self.axis_state.get(key) or (h and h["d"] != d)):
+                    self.axis_state[key] = True
+                    self.nav(d)
+                    self.hold_start(src, d, iv)
+                elif h and h["d"] == d:
+                    h["iv"] = iv
         # ---- joystick generik (bila bukan game controller yang dikenal) ----
         elif e.type == pygame.JOYDEVICEADDED:
             j = pygame.joystick.Joystick(e.device_index)
@@ -3858,10 +3912,11 @@ class Launcher:
             self.nav({0: "ok", 1: "back", 4: "l1", 5: "r1"}.get(e.button, ""))
         elif e.type == pygame.JOYHATMOTION and e.instance_id not in self.ctrl_joy_ids:
             x, y = e.value
-            if x:
-                self.nav("right" if x > 0 else "left")
-            elif y:
-                self.nav("up" if y > 0 else "down")
+            self.hold_stop(("hat", 0))
+            d = ("right" if x > 0 else "left") if x else (("up" if y > 0 else "down") if y else None)
+            if d:
+                self.nav(d)
+                self.hold_start(("hat", 0), d, 0.10)
         # ---- mouse ----
         elif e.type == pygame.MOUSEWHEEL:
             if ov and ov["type"] == "grid":
@@ -4737,6 +4792,7 @@ class Launcher:
                 pass
             self.dt = max(0.001, min(0.05, self.clock.get_time() / 1000.0)) if self.clock.get_time() else self.dt
             self.poll_pads()
+            self.pump_holds()
             self.poll_trophies()
             self.apply_auto_scan()
             self.pump_toasts()
