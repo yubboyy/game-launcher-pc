@@ -3992,7 +3992,7 @@ class Launcher:
             card.blit(lab, (bx + (bw - lab.get_width()) // 2, base + int(8 * s)))
         if not mx:
             t = self.text("small", _("Belum ada riwayat 7 hari"), DIM)
-            card.blit(t, (px, base - int(30 * s)))
+            card.blit(t, (px, base - int(52 * s)))
 
     def draw_trophy_card(self, card, g, cw, ch):
         s = self.s
