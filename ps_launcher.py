@@ -1403,32 +1403,34 @@ def icon(name, size, color=(255, 255, 255)):
         for gx in range(3):
             for gy in range(2):
                 pygame.draw.rect(s, c, (*P(3 + gx * 4.3, 3 + gy * 4.3), int(3.2 * u), int(3.2 * u)), border_radius=int(0.6 * u))
-        pygame.draw.rect(s, c, (*P(7.4, 12.2), int(15.6 * u), int(6.8 * u)), border_radius=int(3.4 * u))   # DualSense mini
-        line((10.8, 16.2), (9.4, 21.8), 4.2)
-        line((19.6, 16.2), (21.0, 21.8), 4.2)
-        pygame.draw.rect(s, clear, (*P(12.6, 13.1), int(4.8 * u), int(1.7 * u)), border_radius=int(0.8 * u))
-        pygame.draw.circle(s, clear, P(11.8, 17.0), int(1.15 * u))
-        pygame.draw.circle(s, clear, P(18.6, 17.0), int(1.15 * u))
+        pygame.draw.rect(s, c, (*P(7.2, 11.6), int(15.8 * u), int(6.2 * u)), border_radius=int(2.6 * u))   # gamepad mini
+        pygame.draw.rect(s, c, (*P(7.2, 14.0), int(6.0 * u), int(7.8 * u)), border_radius=int(2.6 * u))
+        pygame.draw.rect(s, c, (*P(17.0, 14.0), int(6.0 * u), int(7.8 * u)), border_radius=int(2.6 * u))
+        pygame.draw.rect(s, clear, (*P(10.0, 13.3), int(1.0 * u), int(3.0 * u)))
+        pygame.draw.rect(s, clear, (*P(9.0, 14.3), int(3.0 * u), int(1.0 * u)))
+        pygame.draw.rect(s, clear, (*P(18.2, 13.2), int(1.5 * u), int(1.5 * u)))
+        pygame.draw.rect(s, clear, (*P(18.2, 15.6), int(1.5 * u), int(1.5 * u)))
     elif name == "gamepad":
         pygame.draw.rect(s, c, (*P(2, 7), int(20 * u), int(11 * u)), border_radius=int(5.5 * u))
         line((6, 12.5), (10, 12.5), 1.8)
         line((8, 10.5), (8, 14.5), 1.8)
         pygame.draw.circle(s, (0, 0, 0, 0), P(16, 11), int(1.2 * u))
         pygame.draw.circle(s, (0, 0, 0, 0), P(18, 13.5), int(1.2 * u))
-    elif name == "padps":                     # siluet DualSense: badan melebar, gagang miring ke luar-bawah
-        pygame.draw.rect(s, c, (*P(2.4, 5.2), int(19.2 * u), int(8.6 * u)), border_radius=int(4.3 * u))
-        line((6.4, 10.2), (4.3, 18.6), 5.6)
-        line((17.6, 10.2), (19.7, 18.6), 5.6)
-        pygame.draw.rect(s, clear, (*P(9.5, 6.4), int(5.0 * u), int(2.8 * u)), border_radius=int(1.0 * u))   # touchpad
-        # D-pad
-        pygame.draw.rect(s, clear, (*P(5.9, 8.9), int(0.95 * u), int(3.2 * u)), border_radius=int(0.4 * u))
-        pygame.draw.rect(s, clear, (*P(4.8, 10.0), int(3.2 * u), int(0.95 * u)), border_radius=int(0.4 * u))
-        # tombol aksi
-        for bx, by in ((17.6, 8.9), (17.6, 12.1), (16.0, 10.5), (19.2, 10.5)):
-            pygame.draw.circle(s, clear, P(bx, by), int(0.72 * u))
-        # stik analog
-        pygame.draw.circle(s, clear, P(9.3, 13.6), int(1.6 * u))
-        pygame.draw.circle(s, clear, P(14.7, 13.6), int(1.6 * u))
+    elif name == "padps":                     # siluet gamepad logo kita (retro) versi satu warna
+        for sx in (3.6, 14.4):                                                        # tombol bahu
+            pygame.draw.rect(s, c, (*P(sx, 3.8), int(6.0 * u), int(3.6 * u)), border_radius=int(1.0 * u))
+        pygame.draw.rect(s, c, (*P(1.0, 6.0), int(22.0 * u), int(8.6 * u)), border_radius=int(3.2 * u))
+        pygame.draw.rect(s, c, (*P(1.0, 9.5), int(8.6 * u), int(10.5 * u)), border_radius=int(3.4 * u))
+        pygame.draw.rect(s, c, (*P(14.4, 9.5), int(8.6 * u), int(10.5 * u)), border_radius=int(3.4 * u))
+        # D-pad (plus)
+        pygame.draw.rect(s, clear, (*P(5.4, 8.0), int(1.5 * u), int(4.6 * u)))
+        pygame.draw.rect(s, clear, (*P(3.85, 9.55), int(4.6 * u), int(1.5 * u)))
+        # dua garis tengah
+        pygame.draw.rect(s, clear, (*P(9.4, 10.1), int(2.2 * u), int(0.9 * u)))
+        pygame.draw.rect(s, clear, (*P(12.4, 10.1), int(2.2 * u), int(0.9 * u)))
+        # empat tombol (berlian)
+        for bx, by in ((18.1, 8.2), (18.1, 11.9), (16.3, 10.05), (19.9, 10.05)):
+            pygame.draw.rect(s, clear, (*P(bx - 0.85, by - 0.85), int(1.7 * u), int(1.7 * u)))
     elif name == "star":
         pts = []
         for k in range(10):
