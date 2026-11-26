@@ -1,0 +1,2790 @@
+"""
+PS5-Style Game Launcher  (v3)
+Game dari Steam (otomatis) + folder game lokal, tampilan ala home screen PS5.
+Artwork (cover, hero, logo) dicari & diunduh otomatis untuk game baru maupun lama.
+
+Kontrol
+  Kiri/Kanan, D-pad, stik kiri : pindah pilihan
+  Atas/Bawah                   : pindah area (bar atas / deretan game / tombol)
+  Enter / A / Cross            : pilih / mainkan
+  Esc / B / Circle             : kembali / keluar
+  Tab, L1 / R1                 : ganti tab
+  Ctrl+F atau /                : cari game
+  F5                           : scan ulang
+"""
+import array
+import difflib
+import json
+import math
+import os
+import queue
+import re
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+import urllib.request
+from datetime import datetime
+from pathlib import Path
+
+# pythonw.exe tidak punya konsol: arahkan output ke file agar tidak crash
+os.environ["PYGAME_HIDE_SUPPORT_PROMPT"] = "1"
+os.environ["SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS"] = "1"
+if sys.platform == "win32":
+    try:
+        import ctypes
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(2)   # per-monitor DPI aware
+        except Exception:
+            ctypes.windll.user32.SetProcessDPIAware()
+    except Exception:
+        pass
+SCRIPT_DIR = Path(__file__).resolve().parent
+LOG_PATH = SCRIPT_DIR / "launcher_log.txt"
+if sys.stdout is None or sys.stderr is None:
+    _f = open(LOG_PATH, "w", encoding="utf-8", buffering=1)
+    sys.stdout = sys.stdout or _f
+    sys.stderr = sys.stderr or _f
+
+import pygame
+
+try:
+    from pygame._sdl2 import controller as sdl_controller
+except Exception:  # pragma: no cover
+    sdl_controller = None
+
+# ============================================================================
+# KONFIGURASI & PENYIMPANAN
+# ============================================================================
+DEFAULT_CONFIG = {
+    "game_folders": [r"C:\Users\ASUS\Downloads\Game Steam"],
+    "fullscreen": True,
+    "ui_sounds": True,
+    "auto_artwork": True,
+    "use_proxies": True,          # pakai proxy publik bila server Steam diblokir ISP
+    "show_hidden": False,
+    "hidden": [],
+    "language": "id",             # "id" = Bahasa Indonesia, "en" = English
+    "favorites": [],
+    "status": {},                 # {"id game": "playing" | "done"}
+    "display_name": "",
+    "avatar_path": "",
+    "console_mode": False,        # launcher muncul lagi setelah game ditutup
+    "screenshot_dir": "",         # kosong = Pictures\\Game Launcher
+    "appid_overrides": {},        # {"Nama Folder": 123456} jika pencocokan otomatis salah
+    "steamgriddb_api_key": "",    # opsional: artwork untuk game yang tidak ada di Steam
+}
+CONFIG_PATH = SCRIPT_DIR / "config.json"
+CACHE_DIR = SCRIPT_DIR / "cache"
+ART_DIR = CACHE_DIR / "art"
+META_PATH = CACHE_DIR / "meta.json"
+STATS_PATH = SCRIPT_DIR / "recent.json"
+APPLIST_PATH = CACHE_DIR / "applist.json"
+APPLIST_URL = "https://raw.githubusercontent.com/jsnli/steamappidlist/master/data/games_appid.json"
+
+EXE_BLACKLIST = re.compile(
+    r"(unins|uninstall|setup|install|redist|vc_?redist|vcredist|dxsetup|directx|"
+    r"crash|report|launcherhelper|helper|updater|update|benchmark|config|"
+    r"unitycrashhandler|ue4prereq|prereq|dotnet|physx|easyanticheat|eac|"
+    r"battleye|be_service|cefprocess|webhelper|notification|touchup)",
+    re.I,
+)
+STEAM_SKIP = re.compile(
+    r"(redistributable|steamworks common|proton|steam linux runtime|"
+    r"steamvr|dedicated server|sdk$|soundtrack)",
+    re.I,
+)
+NAME_NOISE = re.compile(
+    r"\b(repack|fitgirl|dodi|elamigos|gog|goty|game of the year|deluxe|ultimate|"
+    r"complete|definitive|digital|edition|remastered|portable|build\s*\d+|v\d[\w.]*|"
+    r"update\s*\d*|x64|x86|win64|pc)\b",
+    re.I,
+)
+IMG_EXT = (".jpg", ".jpeg", ".png", ".bmp", ".webp")
+_lock = threading.Lock()
+NO_WINDOW_FLAG = 0x08000000 if sys.platform == "win32" else 0
+
+# ============================================================================
+# BAHASA / LANGUAGE  (Indonesia <-> English)
+# ============================================================================
+LANG = {"code": "id"}
+EN = {
+    # beranda
+    "Semua": "All", "Folder": "Folder", "Pustaka Game": "Game Library",
+    "Lanjutkan petualanganmu": "Continue your adventure", "Siap dimainkan": "Ready to play",
+    "Mainkan": "Play", "Belum dimainkan": "Not played yet", "Aktivitas": "Activity",
+    "Terakhir dimainkan": "Last played", "Waktu bermain": "Play time", "Lokasi": "Location",
+    "Folder lokal": "Local folder",
+    "Belum ada game. Atur folder game di Pengaturan → Edit config.json, lalu F5.":
+        "No games yet. Set your game folders in Settings → Edit config.json, then press F5.",
+    "← → pilih    ↑ ↓ pindah area    Enter mainkan    Ctrl+F cari    Esc menu":
+        "← → select    ↑ ↓ move area    Enter play    Ctrl+F search    Esc menu",
+    # waktu
+    "Belum pernah": "Never", "Baru saja": "Just now", "{} menit lalu": "{} min ago",
+    "{} jam lalu": "{} h ago", "{} hari lalu": "{} days ago", "mnt": "min", "j": "h",
+    "Pemain": "Player",
+    # notifikasi
+    "Gagal menjalankan: {}": "Failed to launch: {}", "Memulai {}…": "Starting {}…",
+    "{} game ditemukan": "{} games found", "Mencari artwork…": "Looking for artwork…",
+    "Launcher akan terbuka saat Windows menyala": "Launcher will open when Windows starts",
+    "Autostart dimatikan": "Autostart turned off", "{} disembunyikan": "{} hidden",
+    "{} ditampilkan lagi": "{} is visible again",
+    "Folder game tidak ditemukan. Cek config.json": "Game folder not found. Check config.json",
+    "Hanya tersedia di Windows": "Windows only", "Gagal membuat shortcut startup": "Could not create startup shortcut",
+    "Bahasa: Indonesia": "Language: English",
+    # pengaturan
+    "Pengaturan": "Settings", "Bahasa": "Language", "Mode layar": "Display mode",
+    "Layar penuh": "Fullscreen", "Jendela": "Windowed", "Suara navigasi": "Navigation sounds",
+    "Aktif": "On", "Mati": "Off", "Ya": "Yes", "Tidak": "No",
+    "Cari artwork otomatis": "Find artwork automatically",
+    "Tampilkan game tersembunyi": "Show hidden games", "Buka saat Windows menyala": "Open when Windows starts",
+    "Scan ulang game": "Rescan games", "Unduh ulang semua artwork": "Re-download all artwork",
+    "Buka folder game": "Open game folder", "Edit config.json": "Edit config.json",
+    "Keluar dari launcher": "Exit launcher",
+    # profil
+    "Jumlah game": "Games", "Total waktu bermain": "Total play time",
+    "Paling sering dimainkan": "Most played", "Buka Steam": "Open Steam",
+    # opsi game
+    "Buka lokasi file": "Open file location", "Cari ulang artwork game ini": "Find artwork for this game again",
+    "Sembunyikan dari beranda": "Hide from home", "Tampilkan lagi di beranda": "Show on home again",
+    "Lihat di Steam": "View on Steam", "Info": "Info",
+    # pustaka / cari
+    "Cari": "Search", "{} game": "{} games", "Ketik nama game…": "Type a game name…",
+    "Tidak ada game yang cocok": "No matching games", "Pilih": "Select", "Kembali": "Back",
+    "Artwork {}/{}": "Artwork {}/{}",
+    # v4
+    "Sedang berjalan": "Running", "Kembali ke game": "Back to game",
+    "{} sedang berjalan": "{} is running", "Launcher dipanggil": "Launcher opened",
+    "Panggil dari dalam game": "Summon from in-game", "Tombol PS / Share+Options": "PS button / Share+Options",
+    "SteamGridDB API key": "SteamGridDB API key", "Terpasang": "Set", "Belum diisi": "Not set",
+    "Dapatkan API key (browser)": "Get an API key (browser)",
+    "Gratis: steamgriddb.com → Preferences → API → Generate API Key":
+        "Free: steamgriddb.com → Preferences → API → Generate API Key",
+    "Ctrl+V tempel    Enter simpan    Delete hapus    Esc batal":
+        "Ctrl+V paste    Enter save    Delete clear    Esc cancel",
+    "Memeriksa API key…": "Checking API key…", "API key valid. Mencari logo & artwork…": "API key valid. Looking for logos & artwork…",
+    "API key tidak valid": "Invalid API key", "API key dihapus": "API key removed",
+    "Tempel API key di sini…": "Paste your API key here…",
+    # v5 - koleksi
+    "Favorit": "Favorites", "Dimainkan": "Playing", "Tamat": "Completed",
+    "Tambah ke Favorit": "Add to Favorites", "Hapus dari Favorit": "Remove from Favorites",
+    "Status": "Status", "Sedang dimainkan": "Playing", "Belum ada status": "No status",
+    "Belum ada game di koleksi ini": "No games in this collection yet",
+    "Tandai favorit lewat tombol ··· pada game": "Add favorites from a game's ··· menu",
+    "Game yang dimainkan 3 minggu terakhir muncul di sini": "Games played in the last 3 weeks show up here",
+    "Tandai status Tamat lewat tombol ··· pada game": "Mark games as Completed from the ··· menu",
+    "{} ditambahkan ke Favorit": "{} added to Favorites", "{} dihapus dari Favorit": "{} removed from Favorites",
+    "Status {}: {}": "{} status: {}",
+    # v5 - screenshot
+    "Tangkapan layar": "Screenshots", "Belum ada": "None yet", "{} gambar": "{} images",
+    "Tekan Share/Create saat bermain": "Press Share/Create while playing",
+    "Buka tangkapan layar": "Open screenshots", "Tangkapan layar disimpan": "Screenshot saved",
+    "Gagal mengambil tangkapan layar": "Could not take screenshot",
+    # v5 - profil
+    "Ganti foto profil": "Change profile picture", "Ubah nama": "Change name", "Nama tampilan": "Display name",
+    "Foto profil diperbarui": "Profile picture updated", "Ketik nama…": "Type a name…",
+    "Enter simpan    Esc batal": "Enter save    Esc cancel", "Nama disimpan": "Name saved",
+    "Pilih foto profil": "Choose a profile picture",
+    "Pakai foto profil Steam": "Use Steam profile picture",
+    # v5 - mode konsol & daya
+    "Mode konsol": "Console mode", "Muncul lagi setelah game ditutup": "Reappears after a game closes",
+    "Daya": "Power", "Mode tidur": "Sleep", "Mulai ulang PC": "Restart PC", "Matikan PC": "Shut down PC",
+    "Yakin?": "Are you sure?", "Ya, lanjutkan": "Yes, continue", "Batal": "Cancel",
+    "Semua pekerjaan yang belum disimpan akan hilang": "Any unsaved work will be lost",
+}
+
+
+def _(text):
+    """Terjemahkan teks UI sesuai bahasa aktif."""
+    return EN.get(text, text) if LANG["code"] == "en" else text
+
+
+def read_json(path, default):
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8"))
+    except Exception:
+        return default
+
+
+def write_json(path, data):
+    try:
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        tmp = Path(str(path) + ".tmp")
+        tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, path)
+    except Exception as e:
+        print("Gagal menyimpan", path, e)
+
+
+def load_config():
+    cfg = dict(DEFAULT_CONFIG)
+    user = read_json(CONFIG_PATH, None)
+    if isinstance(user, dict):
+        cfg.update(user)
+    write_json(CONFIG_PATH, cfg)  # tulis key baru agar mudah diedit
+    return cfg
+
+
+def safe_name(s):
+    return re.sub(r"[^A-Za-z0-9_.-]+", "_", s)[:80]
+
+
+def norm(s):
+    return re.sub(r"[^a-z0-9]", "", s.lower())
+
+
+def clean_title(name):
+    s = re.sub(r"([a-z])([A-Z])", r"\1 \2", name)        # GodOfWar -> God Of War
+    s = re.sub(r"[._\-]+", " ", s)
+    s = re.sub(r"[\[\(].*?[\]\)]", " ", s)
+    s = NAME_NOISE.sub(" ", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+# ============================================================================
+# STEAM LOKAL
+# ============================================================================
+def find_steam_path():
+    if sys.platform == "win32":
+        try:
+            import winreg
+            for hive, key, val in [
+                (winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath"),
+                (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Valve\Steam", "InstallPath"),
+            ]:
+                try:
+                    with winreg.OpenKey(hive, key) as k:
+                        p = Path(winreg.QueryValueEx(k, val)[0])
+                        if p.exists():
+                            return p
+                except OSError:
+                    continue
+        except ImportError:
+            pass
+        for p in [r"C:\Program Files (x86)\Steam", r"C:\Program Files\Steam"]:
+            if Path(p).exists():
+                return Path(p)
+    else:
+        for p in ["~/.steam/steam", "~/.local/share/Steam"]:
+            pp = Path(p).expanduser()
+            if pp.exists():
+                return pp
+    return None
+
+
+def steam_libraries(steam):
+    libs = {steam}
+    vdf = steam / "steamapps" / "libraryfolders.vdf"
+    if vdf.exists():
+        txt = vdf.read_text(encoding="utf-8", errors="ignore")
+        for m in re.finditer(r'"path"\s+"([^"]+)"', txt):
+            libs.add(Path(m.group(1).replace("\\\\", "\\")))
+    return [l for l in libs if (l / "steamapps").exists()]
+
+
+def parse_vdf(text):
+    """Parser VDF (format KeyValues Valve) sederhana."""
+    tokens = re.findall(r'"((?:[^"\\]|\\.)*)"|([{}])', text)
+    root, stack, key = {}, [], None
+    cur = root
+    for s, brace in tokens:
+        if brace == "{":
+            new = {}
+            cur[key if key is not None else ""] = new
+            stack.append(cur)
+            cur, key = new, None
+        elif brace == "}":
+            cur = stack.pop() if stack else root
+            key = None
+        elif key is None:
+            key = s
+        else:
+            cur[key] = s
+            key = None
+    return root
+
+
+def dig(d, *path):
+    for p in path:
+        if not isinstance(d, dict):
+            return None
+        hit = next((v for k, v in d.items() if k.lower() == p.lower()), None)
+        d = hit
+    return d
+
+
+def steam_playtime(steam):
+    """{appid: (menit_bermain, last_played_ts)} dari localconfig.vdf user Steam terbaru."""
+    out = {}
+    if not steam:
+        return out
+    files = list((steam / "userdata").glob("*/config/localconfig.vdf"))
+    if not files:
+        return out
+    f = max(files, key=lambda p: p.stat().st_mtime)
+    try:
+        data = parse_vdf(f.read_text(encoding="utf-8", errors="ignore"))
+        apps = dig(data, "UserLocalConfigStore", "Software", "Valve", "Steam", "apps") or {}
+        for appid, info in apps.items():
+            if isinstance(info, dict):
+                pt = int(info.get("Playtime", info.get("playtime", 0)) or 0)
+                lp = int(info.get("LastPlayed", 0) or 0)
+                out[appid] = (pt, lp)
+    except Exception as e:
+        print("localconfig gagal dibaca:", e)
+    return out
+
+
+def steam_profile(steam):
+    """Akun Steam yang terakhir login: {'steamid', 'name', 'avatar'} (dari file lokal, tanpa internet)."""
+    out = {"steamid": None, "name": None, "avatar": None}
+    if not steam:
+        return out
+    try:
+        data = parse_vdf((steam / "config" / "loginusers.vdf").read_text(encoding="utf-8", errors="ignore"))
+        users = dig(data, "users") or {}
+        pick = None
+        for sid, info in users.items():
+            if isinstance(info, dict) and (pick is None or str(info.get("MostRecent", "0")) == "1"):
+                pick = (sid, info)
+        if pick:
+            out["steamid"], out["name"] = pick[0], pick[1].get("PersonaName")
+            for ext in (".png", ".jpg"):
+                p = steam / "config" / "avatarcache" / f"{pick[0]}{ext}"
+                if p.exists():
+                    out["avatar"] = p
+                    break
+    except Exception as e:
+        print("steam profile:", e)
+    return out
+
+
+def local_steam_art(steam, appid):
+    res = {"cover": None, "hero": None, "logo": None}
+    if not steam or not appid:
+        return res
+    cache = steam / "appcache" / "librarycache"
+    sub = cache / str(appid)
+    want = {
+        "cover": ["library_600x900_2x.jpg", "library_600x900.jpg", "library_capsule_2x.jpg", "library_capsule.jpg"],
+        "hero": ["library_hero_2x.jpg", "library_hero.jpg"],
+        "logo": ["logo_2x.png", "logo.png"],
+    }
+    for kind, names in want.items():
+        for n in names:
+            p = cache / f"{appid}_{n}"
+            if p.exists():
+                res[kind] = p
+                break
+            if sub.is_dir():
+                hit = next(iter(sub.rglob(n)), None)
+                if hit:
+                    res[kind] = hit
+                    break
+    return res
+
+
+# ============================================================================
+# SCAN GAME
+# ============================================================================
+def scan_steam(steam):
+    if not steam:
+        return []
+    games, seen = [], set()
+    for lib in steam_libraries(steam):
+        for acf in (lib / "steamapps").glob("appmanifest_*.acf"):
+            try:
+                txt = acf.read_text(encoding="utf-8", errors="ignore")
+            except Exception:
+                continue
+            aid = re.search(r'"appid"\s+"(\d+)"', txt)
+            name = re.search(r'"name"\s+"([^"]+)"', txt)
+            idir = re.search(r'"installdir"\s+"([^"]+)"', txt)
+            size = re.search(r'"SizeOnDisk"\s+"(\d+)"', txt)
+            if not (aid and name):
+                continue
+            appid, title = aid.group(1), name.group(1)
+            if appid in seen or STEAM_SKIP.search(title):
+                continue
+            seen.add(appid)
+            games.append({
+                "id": f"steam:{appid}",
+                "title": title,
+                "source": "Steam",
+                "appid": appid,
+                "launch": f"steam://rungameid/{appid}",
+                "install": lib / "steamapps" / "common" / idir.group(1) if idir else None,
+                "size": int(size.group(1)) if size else None,
+            })
+    return games
+
+
+def pick_exe(folder: Path):
+    cands = []
+    try:
+        for exe in folder.rglob("*.exe"):
+            if len(exe.relative_to(folder).parts) > 4 or EXE_BLACKLIST.search(exe.stem):
+                continue
+            try:
+                cands.append((exe, exe.stat().st_size))
+            except OSError:
+                continue
+    except (PermissionError, OSError):
+        return None
+    if not cands:
+        return None
+    key = norm(folder.name)
+
+    def score(item):
+        exe, size = item
+        stem = norm(exe.stem)
+        match = 1 if key and (key in stem or stem in key) else 0
+        return (match, size > 1_000_000, -len(exe.relative_to(folder).parts), size)
+
+    return max(cands, key=score)[0]
+
+
+def user_art(folder: Path):
+    res = {}
+    names = {"cover": ["cover", "poster", "boxart"], "hero": ["hero", "background", "bg", "wallpaper"], "logo": ["logo"]}
+    if not folder or not folder.is_dir():
+        return res
+    for kind, ns in names.items():
+        for n in ns:
+            hit = next((f for f in folder.glob(n + ".*") if f.suffix.lower() in IMG_EXT), None)
+            if hit:
+                res[kind] = hit
+                break
+    return res
+
+
+def scan_folders(folders, steam_installs):
+    games, done = [], set()
+    for root in folders:
+        root = Path(os.path.expandvars(os.path.expanduser(root)))
+        if not root.is_dir():
+            continue
+        key = str(root.resolve()).lower()
+        if key in done:
+            continue
+        done.add(key)
+        for item in sorted(root.iterdir(), key=lambda p: p.name.lower()):
+            try:
+                if item.is_dir():
+                    if item.resolve() in steam_installs:
+                        continue
+                    exe = pick_exe(item)
+                    if exe:
+                        games.append({
+                            "id": f"folder:{norm(item.name)}",
+                            "title": item.name,
+                            "source": "Folder",
+                            "appid": None,
+                            "launch": str(exe),
+                            "install": item,
+                            "size": None,
+                        })
+                elif item.suffix.lower() in (".exe", ".lnk", ".url") and not EXE_BLACKLIST.search(item.stem):
+                    games.append({
+                        "id": f"folder:{norm(item.stem)}",
+                        "title": item.stem,
+                        "source": "Folder",
+                        "appid": None,
+                        "launch": str(item),
+                        "install": None,
+                        "size": None,
+                    })
+            except (PermissionError, OSError):
+                continue
+    return games
+
+
+def resolve_art(g, steam):
+    """Urutan prioritas: file buatan user di folder game > cache Steam lokal > hasil unduhan."""
+    art = {"cover": None, "hero": None, "logo": None}
+    dl = ART_DIR / safe_name(g["id"])
+    for kind in art:
+        hit = next((dl / f"{kind}{e}" for e in (".jpg", ".png") if (dl / f"{kind}{e}").exists()), None)
+        art[kind] = hit
+    local = local_steam_art(steam, g.get("appid"))
+    for kind, p in local.items():
+        if p:
+            art[kind] = p
+    for kind, p in user_art(g.get("install")).items():
+        art[kind] = p
+    g.update(art)
+
+
+def scan_all(cfg):
+    steam = find_steam_path()
+    steam_games = scan_steam(steam)
+    installs = set()
+    for g in steam_games:
+        try:
+            if g["install"] and g["install"].exists():
+                installs.add(g["install"].resolve())
+        except OSError:
+            pass
+    games = steam_games + scan_folders(cfg["game_folders"], installs)
+    meta = read_json(META_PATH, {})
+    stats = read_json(STATS_PATH, {})
+    pt = steam_playtime(steam)
+    overrides = {norm(k): str(v) for k, v in cfg.get("appid_overrides", {}).items()}
+    for g in games:
+        m = meta.get(g["id"], {})
+        if g["source"] == "Folder":
+            g["appid"] = overrides.get(norm(g["title"])) or m.get("appid")
+            if m.get("size"):
+                g["size"] = m["size"]
+        st = stats.get(g["id"], {})
+        if isinstance(st, (int, float)):  # format lama recent.json
+            st = {"last": st}
+        steam_pt = pt.get(str(g.get("appid")), (0, 0)) if g["source"] == "Steam" else (0, 0)
+        g["playtime"] = int(st.get("playtime", 0)) + steam_pt[0] * 60  # detik
+        g["last"] = max(float(st.get("last", 0)), steam_pt[1])
+        g["developer"] = m.get("developer")
+        g["genre"] = m.get("genre")
+        g["display"] = m.get("name") or g["title"]
+        g["hidden"] = g["id"] in cfg.get("hidden", [])
+        resolve_art(g, steam)
+    games.sort(key=lambda g: (-g["last"], g["display"].lower()))
+    return games, steam
+
+
+# ============================================================================
+# PENGAMBIL ARTWORK OTOMATIS
+# ============================================================================
+UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) GameLauncher/3"}
+CDN_HOSTS = [
+    "https://steamcdn-a.akamaihd.net/steam/apps/{appid}/{file}",
+    "https://cdn.akamai.steamstatic.com/steam/apps/{appid}/{file}",
+    "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/{appid}/{file}",
+]
+SHARED = "https://shared.akamai.steamstatic.com/store_item_assets/"
+
+
+def http_get(url, timeout=15):
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=timeout) as r:
+            return r.read()
+    except Exception:
+        return None
+
+
+def is_image(b):
+    return bool(b) and len(b) > 1500 and (b[:3] == b"\xff\xd8\xff" or b[:8] == b"\x89PNG\r\n\x1a\n" or b[:4] == b"RIFF")
+
+
+class ArtFetcher:
+    """Mencari appid + mengunduh cover/hero/logo + info developer di thread terpisah."""
+
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.q = queue.Queue()
+        self.done = queue.Queue()
+        self.busy = 0
+        self.total = 0
+        self.status = ""
+        self._applist = None
+        threading.Thread(target=self._worker, daemon=True).start()
+
+    def submit(self, games, force=False, retry=False):
+        meta = read_json(META_PATH, {})
+        for g in games:
+            m = meta.get(g["id"], {})
+            missing = [k for k in ("cover", "hero", "logo") if not g.get(k)]
+            stale = time.time() - m.get("checked", 0) > 3 * 86400
+            need_meta = g.get("appid") and not m.get("developer") and not m.get("info_checked")
+            if force or (missing and (stale or not m or retry)) or need_meta or (g["source"] == "Folder" and not g.get("size")):
+                self.total += 1
+                self.busy += 1
+                self.q.put((dict(g), force))
+
+    # -------------------- helper jaringan --------------------
+    def fetch_image(self, url):
+        b = http_get(url)
+        if is_image(b):
+            return b
+        if self.cfg.get("use_proxies", True):
+            b = http_get("https://images.weserv.nl/?url=" + urllib.parse.quote(url.split("://", 1)[1], safe="/"), 25)
+            if is_image(b):
+                return b
+        return None
+
+    def store_assets(self, appid):
+        inp = {"ids": [{"appid": int(appid)}], "context": {"language": "english", "country_code": "US"},
+               "data_request": {"include_assets": True}}
+        api = "https://api.steampowered.com/IStoreBrowseService/GetItems/v1/?input_json=" + urllib.parse.quote(json.dumps(inp))
+        for url in [api] + (["https://r.jina.ai/" + api] if self.cfg.get("use_proxies", True) else []):
+            b = http_get(url, 25)
+            if not b:
+                continue
+            txt = b.decode("utf-8", "ignore")
+            i = txt.find('{"response"')
+            if i < 0:
+                continue
+            try:
+                data = json.loads(txt[i:txt.rindex("}") + 1])
+                item = data["response"]["store_items"][0]
+                return item.get("assets") or {}, item.get("name")
+            except Exception:
+                continue
+        return {}, None
+
+    def applist(self, refresh=False):
+        if self._applist is not None and not refresh:
+            return self._applist
+        if refresh or not APPLIST_PATH.exists():
+            self.status = "applist"
+            b = http_get(APPLIST_URL, 120)
+            if b and b[:1] == b"[":
+                APPLIST_PATH.parent.mkdir(parents=True, exist_ok=True)
+                APPLIST_PATH.write_bytes(b)
+        items = read_json(APPLIST_PATH, [])
+        idx = {}
+        for it in items:
+            try:
+                idx.setdefault(norm(it["name"]), (str(it["appid"]), it["name"]))
+            except Exception:
+                continue
+        self._applist = idx
+        return idx
+
+    def match_appid(self, title):
+        hit = self._match(title, self.applist())
+        # game sangat baru belum ada di daftar lama -> perbarui daftar (maks. 1x per 3 hari)
+        if not hit[0] and APPLIST_PATH.exists() and time.time() - APPLIST_PATH.stat().st_mtime > 3 * 86400:
+            hit = self._match(title, self.applist(refresh=True))
+        return hit
+
+    @staticmethod
+    def _match(title, idx):
+        if not idx:
+            return None, None
+        for cand in (title, clean_title(title)):
+            k = norm(cand)
+            if k in idx:
+                return idx[k]
+        k = norm(clean_title(title))
+        if len(k) < 4:
+            return None, None
+        pool = [n for n in idx if n[:2] == k[:2]]
+        best = difflib.get_close_matches(k, pool, n=1, cutoff=0.86)
+        return idx[best[0]] if best else (None, None)
+
+    def steamspy(self, appid):
+        b = http_get(f"https://steamspy.com/api.php?request=appdetails&appid={appid}", 15)
+        try:
+            d = json.loads(b)
+            return d.get("developer") or None, (d.get("genre") or "").split(",")[0].strip() or None
+        except Exception:
+            return None, None
+
+    @staticmethod
+    def check_sgdb_key(key):
+        try:
+            req = urllib.request.Request("https://www.steamgriddb.com/api/v2/search/autocomplete/portal",
+                                         headers={**UA, "Authorization": f"Bearer {key}"})
+            with urllib.request.urlopen(req, timeout=15) as r:
+                return bool(json.loads(r.read()).get("success"))
+        except Exception:
+            return False
+
+    def sgdb(self, appid, title, kind):
+        key = self.cfg.get("steamgriddb_api_key")
+        if not key:
+            return None
+        h = {**UA, "Authorization": f"Bearer {key}"}
+
+        def api(path):
+            try:
+                req = urllib.request.Request("https://www.steamgriddb.com/api/v2/" + path, headers=h)
+                with urllib.request.urlopen(req, timeout=15) as r:
+                    return json.loads(r.read())
+            except Exception:
+                return None
+
+        gid = None
+        if appid:
+            d = api(f"games/steam/{appid}")
+            gid = d and d.get("data", {}).get("id")
+        if not gid:
+            d = api("search/autocomplete/" + urllib.parse.quote(clean_title(title)))
+            gid = d and d.get("data") and d["data"][0]["id"]
+        if not gid:
+            return None
+        path = {"cover": f"grids/game/{gid}?dimensions=600x900", "hero": f"heroes/game/{gid}", "logo": f"logos/game/{gid}"}[kind]
+        d = api(path)
+        if d and d.get("data"):
+            return http_get(d["data"][0]["url"], 25)
+        return None
+
+    # -------------------- worker --------------------
+    def _worker(self):
+        while True:
+            g, force = self.q.get()
+            try:
+                self._process(g, force)
+            except Exception as e:
+                print("Artwork gagal untuk", g.get("title"), e)
+            finally:
+                self.busy = max(0, self.busy - 1)
+                if self.busy == 0:
+                    self.total = 0
+                    self.status = ""
+                self.done.put(g["id"])
+
+    def _process(self, g, force):
+        with _lock:
+            meta = read_json(META_PATH, {})
+        m = meta.get(g["id"], {})
+        self.status = f"Mencari artwork: {g['title']}"
+        appid = g.get("appid")
+        if not appid and g["source"] == "Folder":
+            appid, name = self.match_appid(g["title"])
+            if appid:
+                m["appid"], m["name"] = appid, name
+        out = ART_DIR / safe_name(g["id"])
+        out.mkdir(parents=True, exist_ok=True)
+        need = [k for k in ("cover", "hero", "logo") if force or not g.get(k)]
+        files = {"cover": ["library_600x900_2x.jpg", "library_600x900.jpg"],
+                 "hero": ["library_hero_2x.jpg", "library_hero.jpg"],
+                 "logo": ["logo_2x.png", "logo.png"]}
+        assets = None
+        for kind in need:
+            data = None
+            if appid:
+                for f in files[kind]:
+                    for host in CDN_HOSTS:
+                        data = http_get(host.format(appid=appid, file=f), 12)
+                        if is_image(data):
+                            break
+                        data = None
+                    if data:
+                        break
+                if not data and kind != "logo":
+                    if assets is None:
+                        assets, _ = self.store_assets(appid)
+                    fmt = assets.get("asset_url_format", "")
+                    for key in ({"cover": ["library_capsule_2x", "library_capsule"],
+                                 "hero": ["library_hero_2x", "library_hero"]}[kind]):
+                        if fmt and assets.get(key):
+                            data = self.fetch_image(SHARED + fmt.replace("${FILENAME}", assets[key]).split("?")[0])
+                            if data:
+                                break
+                if not data and kind == "logo" and self.cfg.get("use_proxies", True):
+                    data = self.fetch_image(f"https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/{appid}/logo.png")
+            if not data:
+                data = self.sgdb(appid, g["title"], kind)
+            if is_image(data):
+                ext = ".png" if data[:4] == b"\x89PNG" else ".jpg"
+                for old in out.glob(kind + ".*"):
+                    old.unlink(missing_ok=True)
+                (out / f"{kind}{ext}").write_bytes(data)
+        if appid and (force or not m.get("info_checked")):
+            dev, genre = self.steamspy(appid)
+            m.update({"developer": dev, "genre": genre, "info_checked": time.time()})
+        if g["source"] == "Folder" and g.get("install") and not m.get("size"):
+            m["size"] = folder_size(Path(g["install"]))
+        m["checked"] = time.time()
+        with _lock:
+            meta = read_json(META_PATH, {})
+            meta[g["id"]] = {**meta.get(g["id"], {}), **m}
+            write_json(META_PATH, meta)
+
+
+def folder_size(folder: Path):
+    total = 0
+    for root, _, files in os.walk(folder):
+        for f in files:
+            try:
+                total += os.path.getsize(os.path.join(root, f))
+            except OSError:
+                pass
+    return total
+
+
+def add_stat(gid, seconds=0, touch=True):
+    with _lock:
+        stats = read_json(STATS_PATH, {})
+        st = stats.get(gid, {})
+        if isinstance(st, (int, float)):
+            st = {"last": st}
+        if touch:
+            st["last"] = time.time()
+        st["playtime"] = int(st.get("playtime", 0)) + int(seconds)
+        stats[gid] = st
+        write_json(STATS_PATH, stats)
+
+
+def shot_dirname(title):
+    t = re.sub(r"[®™©]", "", title)
+    t = re.sub(r'[<>:"/\\|?*]+', " ", t)
+    return re.sub(r"\s+", " ", t).strip(" .") or "Game"
+
+
+def screenshot_root(cfg):
+    p = cfg.get("screenshot_dir") or str(Path.home() / "Pictures" / "Game Launcher")
+    return Path(p)
+
+
+def shots_for(cfg, title):
+    d = screenshot_root(cfg) / shot_dirname(title)
+    if not d.is_dir():
+        return []
+    return sorted((f for f in d.iterdir() if f.suffix.lower() in (".png", ".jpg")), key=lambda f: f.stat().st_mtime, reverse=True)
+
+
+def take_screenshot(cfg, title):
+    try:
+        from PIL import ImageGrab
+        img = ImageGrab.grab()
+        d = screenshot_root(cfg) / shot_dirname(title)
+        d.mkdir(parents=True, exist_ok=True)
+        path = d / datetime.now().strftime("%Y-%m-%d_%H-%M-%S.png")
+        img.save(path)
+        return path
+    except Exception as e:
+        print("screenshot:", e)
+        return None
+
+
+def running_exes():
+    try:
+        if sys.platform == "win32":
+            out = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True,
+                                 creationflags=NO_WINDOW_FLAG, timeout=15, errors="ignore").stdout
+            return {line.split('","')[0].strip('"').lower() for line in out.splitlines() if line.startswith('"')}
+        out = subprocess.run(["ps", "-A", "-o", "comm="], capture_output=True, text=True, timeout=15).stdout
+        return {Path(l.strip()).name.lower() for l in out.splitlines() if l.strip()}
+    except Exception:
+        return set()
+
+
+def running_steam_appid():
+    if sys.platform != "win32":
+        return None
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam") as k:
+            v = int(winreg.QueryValueEx(k, "RunningAppID")[0])
+            return str(v) if v else None
+    except Exception:
+        return None
+
+
+class PlayTracker:
+    """Mendeteksi game yang sedang berjalan & mencatat waktu bermain game folder
+    (juga bila game dibuka di luar launcher, selama launcher ini aktif)."""
+    INTERVAL = 10
+
+    def __init__(self):
+        self.running = set()
+        self.games = []
+        self.started = {}
+        self.stopped = queue.Queue()   # id game yang baru saja ditutup
+        threading.Thread(target=self._loop, daemon=True).start()
+
+    def set_games(self, games):
+        self.games = games
+
+    def _loop(self):
+        last = time.time()
+        while True:
+            time.sleep(self.INTERVAL)
+            now = time.time()
+            delta = min(now - last, self.INTERVAL * 3)
+            last = now
+            try:
+                exes = running_exes()
+                sid = running_steam_appid()
+                cur = set()
+                for g in list(self.games):
+                    if g["source"] == "Folder" and g["launch"].lower().endswith(".exe"):
+                        if Path(g["launch"]).name.lower() in exes:
+                            cur.add(g["id"])
+                    elif g["source"] == "Steam" and sid and g.get("appid") == sid:
+                        cur.add(g["id"])
+                for g in list(self.games):
+                    if g["id"] in cur and g["source"] == "Folder":
+                        g["playtime"] = g.get("playtime", 0) + delta
+                        g["last"] = now
+                        add_stat(g["id"], delta)
+                    elif g["id"] in cur:
+                        g["last"] = now
+                for gid in cur - self.running:
+                    self.started[gid] = now
+                for gid in self.running - cur:
+                    if now - self.started.pop(gid, now) > 20:
+                        self.stopped.put(gid)
+                self.running = cur
+            except Exception as e:
+                print("Tracker:", e)
+
+
+# ============================================================================
+# AKSI SISTEM
+# ============================================================================
+NO_WINDOW = NO_WINDOW_FLAG
+
+
+def launch(game, on_exit=None):
+    target = game["launch"]
+    try:
+        if sys.platform == "win32" and (target.startswith("steam://") or target.lower().endswith((".lnk", ".url"))):
+            os.startfile(target)
+        elif target.startswith("steam://"):
+            subprocess.Popen(["xdg-open", target])
+        else:
+            proc = subprocess.Popen([target], cwd=str(Path(target).parent))
+            if on_exit:
+                start = time.time()
+                threading.Thread(target=lambda: (proc.wait(), on_exit(time.time() - start)), daemon=True).start()
+        return None
+    except Exception as e:
+        return str(e)
+
+
+def open_path(p):
+    try:
+        if sys.platform == "win32":
+            os.startfile(str(p))
+        else:
+            subprocess.Popen(["xdg-open", str(p)])
+    except Exception as e:
+        return str(e)
+
+
+def startup_link():
+    return Path(os.environ.get("APPDATA", "")) / r"Microsoft\Windows\Start Menu\Programs\Startup\Game Launcher.lnk"
+
+
+def set_startup(enable):
+    if sys.platform != "win32":
+        return _("Hanya tersedia di Windows")
+    lnk = startup_link()
+    if not enable:
+        lnk.unlink(missing_ok=True)
+        return None
+    pyw = Path(sys.executable).with_name("pythonw.exe")
+    ps = (f"$s=(New-Object -ComObject WScript.Shell).CreateShortcut('{lnk}');"
+          f"$s.TargetPath='{pyw}';$s.Arguments='\"{Path(__file__).resolve()}\"';"
+          f"$s.WorkingDirectory='{SCRIPT_DIR}';$s.IconLocation='{SCRIPT_DIR / 'gamepad.ico'},0';$s.Save()")
+    try:
+        subprocess.run(["powershell", "-NoProfile", "-Command", ps], creationflags=NO_WINDOW, timeout=20)
+        return None if lnk.exists() else _("Gagal membuat shortcut startup")
+    except Exception as e:
+        return str(e)
+
+
+def human_size(n):
+    if not n:
+        return None
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if n < 1024:
+            return f"{n:.1f} {unit}" if unit in ("GB", "TB") else f"{n:.0f} {unit}"
+        n /= 1024
+    return f"{n:.1f} PB"
+
+
+def human_time(sec):
+    if not sec:
+        return "—"
+    h = sec / 3600
+    if h < 1:
+        return f"{max(1, int(sec // 60))} {_('mnt')}"
+    val = f"{h:.0f}" if h >= 10 else f"{h:.1f}".replace(".0", "")
+    return f"{val} {_('j')}"
+
+
+def human_ago(ts):
+    if not ts:
+        return _("Belum pernah")
+    d = time.time() - ts
+    if d < 60:
+        return _("Baru saja")
+    if d < 3600:
+        return _("{} menit lalu").format(int(d // 60))
+    if d < 86400:
+        return _("{} jam lalu").format(int(d // 3600))
+    if d < 86400 * 30:
+        return _("{} hari lalu").format(int(d // 86400))
+    return datetime.fromtimestamp(ts).strftime("%d %b %Y")
+
+
+def username():
+    try:
+        return os.getlogin()
+    except Exception:
+        return os.environ.get("USERNAME") or os.environ.get("USER") or _("Pemain")
+
+
+# ============================================================================
+# IKON VEKTOR (digambar 4x lalu diperkecil => halus/anti-alias)
+# ============================================================================
+_icon_cache = {}
+
+
+def icon(name, size, color=(255, 255, 255)):
+    key = (name, size, color)
+    if key in _icon_cache:
+        return _icon_cache[key]
+    S = size * 4
+    s = pygame.Surface((S, S), pygame.SRCALPHA)
+    u = S / 24.0
+    c = (*color, 255)
+    clear = (0, 0, 0, 0)
+
+    def P(x, y):
+        return (int(x * u), int(y * u))
+
+    def line(a, b, w):
+        pygame.draw.line(s, c, P(*a), P(*b), max(1, int(w * u)))
+        for p in (a, b):
+            pygame.draw.circle(s, c, P(*p), int(w * u / 2))
+
+    def ring(cx, cy, r, w):
+        pygame.draw.circle(s, c, P(cx, cy), int(r * u))
+        pygame.draw.circle(s, clear, P(cx, cy), int((r - w) * u))
+
+    if name == "search":
+        ring(10, 10, 7, 2.3)
+        line((15.2, 15.2), (20.5, 20.5), 2.6)
+    elif name == "gear":
+        pts = []
+        for i in range(48):
+            a = math.radians(i * 7.5)
+            tooth = (i % 6) in (0, 1, 2)
+            r = 10.2 if tooth else 7.9
+            pts.append(P(12 + math.cos(a) * r, 12 + math.sin(a) * r))
+        pygame.draw.polygon(s, c, pts)
+        pygame.draw.circle(s, clear, P(12, 12), int(3.4 * u))
+    elif name == "user":
+        pygame.draw.circle(s, c, P(12, 8), int(4.3 * u))
+        pygame.draw.ellipse(s, c, (*P(4, 13.5), int(16 * u), int(14 * u)))
+        pygame.draw.rect(s, clear, (0, int(21 * u), S, S))
+    elif name == "clock":
+        ring(12, 12, 9.5, 2.2)
+        line((12, 12), (12, 7), 2.2)
+        line((12, 12), (15.5, 13.5), 2.2)
+    elif name == "disk":
+        pygame.draw.rect(s, c, (*P(3, 6), int(18 * u), int(12 * u)), border_radius=int(2.5 * u))
+        pygame.draw.rect(s, clear, (*P(5, 8), int(14 * u), int(4.5 * u)), border_radius=int(1 * u))
+        pygame.draw.circle(s, clear, P(17, 15), int(1.3 * u))
+    elif name == "folder":
+        pygame.draw.polygon(s, c, [P(2.5, 5), P(9.5, 5), P(11.5, 7.5), P(21.5, 7.5), P(21.5, 19.5), P(2.5, 19.5)])
+        pygame.draw.rect(s, clear, (*P(4.3, 10), int(15.4 * u), int(7.7 * u)), border_radius=int(1 * u))
+    elif name == "dots":
+        for x in (4.5, 12, 19.5):
+            pygame.draw.circle(s, c, P(x, 12), int(2.6 * u))
+    elif name == "play":
+        pygame.draw.polygon(s, c, [P(7, 4.5), P(19.5, 12), P(7, 19.5)])
+    elif name == "power":
+        pygame.draw.arc(s, c, (*P(4, 4.5), int(16 * u), int(16 * u)), math.radians(-50), math.radians(230), int(2.3 * u))
+        line((12, 2.8), (12, 11), 2.3)
+    elif name == "refresh":
+        pygame.draw.arc(s, c, (*P(4, 4), int(16 * u), int(16 * u)), math.radians(20), math.radians(300), int(2.3 * u))
+        pygame.draw.polygon(s, c, [P(15, 2.5), P(21, 6.5), P(14.5, 9.5)])
+    elif name == "eye_off":
+        pygame.draw.ellipse(s, c, (*P(1.5, 6), int(21 * u), int(12 * u)))
+        pygame.draw.ellipse(s, clear, (*P(3.7, 8), int(16.6 * u), int(8 * u)))
+        pygame.draw.circle(s, c, P(12, 12), int(3 * u))
+        pygame.draw.line(s, clear, P(3, 2), P(21, 22), int(4.6 * u))
+        line((4, 3), (20, 21), 2.2)
+    elif name == "eye":
+        pygame.draw.ellipse(s, c, (*P(1.5, 6), int(21 * u), int(12 * u)))
+        pygame.draw.ellipse(s, clear, (*P(3.7, 8), int(16.6 * u), int(8 * u)))
+        pygame.draw.circle(s, c, P(12, 12), int(3 * u))
+    elif name == "monitor":
+        pygame.draw.rect(s, c, (*P(2, 3.5), int(20 * u), int(13.5 * u)), border_radius=int(2 * u))
+        pygame.draw.rect(s, clear, (*P(4, 5.5), int(16 * u), int(9.5 * u)))
+        line((12, 17), (12, 20), 2.2)
+        line((7.5, 20.5), (16.5, 20.5), 2.2)
+    elif name == "sound":
+        pygame.draw.polygon(s, c, [P(3, 9), P(7, 9), P(12, 4.5), P(12, 19.5), P(7, 15), P(3, 15)])
+        pygame.draw.arc(s, c, (*P(9, 7.5), int(8 * u), int(9 * u)), math.radians(-60), math.radians(60), int(2 * u))
+        pygame.draw.arc(s, c, (*P(8.5, 4), int(13 * u), int(16 * u)), math.radians(-60), math.radians(60), int(2 * u))
+    elif name == "image":
+        pygame.draw.rect(s, c, (*P(2.5, 4), int(19 * u), int(16 * u)), border_radius=int(2.5 * u))
+        pygame.draw.rect(s, clear, (*P(4.5, 6), int(15 * u), int(12 * u)), border_radius=int(1 * u))
+        pygame.draw.polygon(s, c, [P(5.5, 17), P(10, 11), P(13.5, 15), P(15.5, 12.5), P(18.5, 17)])
+        pygame.draw.circle(s, c, P(15.5, 9), int(1.6 * u))
+    elif name == "file":
+        pygame.draw.polygon(s, c, [P(5, 2.5), P(14, 2.5), P(19, 7.5), P(19, 21.5), P(5, 21.5)])
+        pygame.draw.polygon(s, clear, [P(7, 4.5), P(13, 4.5), P(13, 8.5), P(17, 8.5), P(17, 19.5), P(7, 19.5)])
+        for y in (12, 15.5):
+            line((9, y), (15, y), 1.8)
+    elif name == "rocket":
+        line((12, 21), (12, 6), 2.4)
+        pygame.draw.polygon(s, c, [P(5.5, 11.5), P(12, 4), P(18.5, 11.5), P(15.5, 11.5), P(12, 7.8), P(8.5, 11.5)])
+        line((6, 21), (18, 21), 2.4)
+    elif name == "exit":
+        pygame.draw.rect(s, c, (*P(3, 3), int(11 * u), int(18 * u)), border_radius=int(2 * u))
+        pygame.draw.rect(s, clear, (*P(5, 5), int(7 * u), int(14 * u)))
+        line((10, 12), (21, 12), 2.3)
+        pygame.draw.polygon(s, c, [P(17.5, 7.5), P(22, 12), P(17.5, 16.5)])
+    elif name == "store":
+        pygame.draw.rect(s, c, (*P(4, 8), int(16 * u), int(13.5 * u)), border_radius=int(2 * u))
+        pygame.draw.arc(s, c, (*P(8, 3), int(8 * u), int(9 * u)), 0, math.pi, int(2 * u))
+    elif name == "info":
+        ring(12, 12, 9.5, 2.2)
+        line((12, 11), (12, 16.5), 2.4)
+        pygame.draw.circle(s, c, P(12, 7.6), int(1.5 * u))
+    elif name == "library":
+        for gx in range(3):
+            for gy in range(2):
+                pygame.draw.rect(s, c, (*P(3 + gx * 4.3, 3 + gy * 4.3), int(3.2 * u), int(3.2 * u)), border_radius=int(0.6 * u))
+        pygame.draw.rect(s, c, (*P(8, 13), int(14 * u), int(8 * u)), border_radius=int(4 * u))
+        pygame.draw.circle(s, clear, P(11.5, 17), int(1.3 * u))
+        pygame.draw.circle(s, clear, P(18.5, 17), int(1.3 * u))
+    elif name == "gamepad":
+        pygame.draw.rect(s, c, (*P(2, 7), int(20 * u), int(11 * u)), border_radius=int(5.5 * u))
+        line((6, 12.5), (10, 12.5), 1.8)
+        line((8, 10.5), (8, 14.5), 1.8)
+        pygame.draw.circle(s, (0, 0, 0, 0), P(16, 11), int(1.2 * u))
+        pygame.draw.circle(s, (0, 0, 0, 0), P(18, 13.5), int(1.2 * u))
+    elif name == "star":
+        pts = []
+        for k in range(10):
+            a = math.radians(-90 + k * 36)
+            r = 10.5 if k % 2 == 0 else 4.4
+            pts.append(P(12 + math.cos(a) * r, 12.8 + math.sin(a) * r))
+        pygame.draw.polygon(s, c, pts)
+    elif name == "flag":
+        line((5, 3), (5, 21.5), 2.3)
+        pygame.draw.polygon(s, c, [P(5, 3.5), P(19.5, 3.5), P(16, 8.5), P(19.5, 13.5), P(5, 13.5)])
+    elif name == "moon":
+        pygame.draw.circle(s, c, P(11, 12.5), int(9 * u))
+        pygame.draw.circle(s, clear, P(16, 8.5), int(7.6 * u))
+    elif name == "key":
+        ring(7.5, 12, 5, 2.3)
+        line((12.3, 12), (21, 12), 2.4)
+        line((18, 12), (18, 15.5), 2.4)
+        line((21, 12), (21, 14.5), 2.4)
+    elif name == "globe":
+        ring(12, 12, 9.6, 2)
+        pygame.draw.ellipse(s, c, (*P(7.6, 2.4), int(8.8 * u), int(19.2 * u)), int(1.9 * u))
+        line((3, 12), (21, 12), 1.9)
+        pygame.draw.arc(s, c, (*P(4, -3), int(16 * u), int(12 * u)), math.radians(200), math.radians(340), int(1.7 * u))
+        pygame.draw.arc(s, c, (*P(4, 15), int(16 * u), int(12 * u)), math.radians(20), math.radians(160), int(1.7 * u))
+    elif name == "check":
+        line((5, 12.5), (10, 17.5), 2.6)
+        line((10, 17.5), (19.5, 6.5), 2.6)
+    img = pygame.transform.smoothscale(s, (size, size))
+    _icon_cache[key] = img
+    return img
+
+
+# ============================================================================
+# SUARA UI (disintesis, tanpa file)
+# ============================================================================
+class Sounds:
+    def __init__(self, enabled):
+        self.enabled = enabled
+        self.ok = False
+        try:
+            pygame.mixer.init(44100, -16, 1, 512)
+            self.move = self._tone([(1320, 0.035)], 0.10)
+            self.select = self._tone([(880, 0.05), (1320, 0.07)], 0.16)
+            self.back = self._tone([(700, 0.05), (520, 0.06)], 0.13)
+            self.shutter = self._tone([(2400, 0.02), (1600, 0.05)], 0.22)
+            self.ok = True
+        except Exception:
+            pass
+
+    @staticmethod
+    def _tone(parts, vol):
+        rate = 44100
+        buf = array.array("h")
+        for freq, dur in parts:
+            n = int(rate * dur)
+            for i in range(n):
+                env = min(1.0, i / 120) * (1 - i / n) ** 2
+                buf.append(int(32767 * vol * env * math.sin(2 * math.pi * freq * i / rate)))
+        return pygame.mixer.Sound(buffer=buf.tobytes())
+
+    def play(self, name):
+        if self.enabled and self.ok:
+            try:
+                getattr(self, name).play()
+            except Exception:
+                pass
+
+
+# ============================================================================
+# TAMPILAN
+# ============================================================================
+WHITE = (255, 255, 255)
+SOFT = (226, 230, 240)
+DIM = (160, 168, 186)
+BG_DARK = (5, 8, 18)
+PANEL = (22, 25, 34)
+
+
+def lerp(a, b, t):
+    return a + (b - a) * t
+
+
+def font(names, size, bold=False):
+    return pygame.font.SysFont(names, max(8, int(size)), bold=bold)
+
+
+class Launcher:
+    TABS = ["Semua", "Favorit", "Dimainkan", "Tamat", "Steam", "Folder"]
+    TOP_ICONS = ["search", "settings", "power", "profile"]
+
+    def __init__(self, cfg):
+        pygame.init()
+        self.cfg = cfg
+        LANG["code"] = cfg.get("language", "id")
+        icon_png = SCRIPT_DIR / "gamepad.png"
+        if icon_png.exists():
+            try:
+                pygame.display.set_icon(pygame.image.load(str(icon_png)))
+            except Exception:
+                pass
+        pygame.display.set_caption("Game Launcher")
+        self.sounds = Sounds(cfg.get("ui_sounds", True))
+        self.controllers = {}
+        self.ctrl_joy_ids = set()
+        self.joys = {}
+        if sdl_controller:
+            try:
+                sdl_controller.init()
+            except Exception:
+                pass
+        self.clock = pygame.time.Clock()
+        self.fetcher = ArtFetcher(cfg)
+        self.tracker = PlayTracker()
+        self.focused = True
+        self.pad_down = set()
+        self.tab = 0
+        self.index = 0
+        self.zone = "row"          # "top" | "row" | "actions"
+        self.top_index = 0          # 0..len(TABS)-1 = tab, sesudahnya = ikon kanan (TOP_ICONS)
+        self.back_down_at = 0
+        self.combo_used = False
+        self.action_index = 0       # 0 Mainkan, 1 ...
+        self.overlay = None
+        self.toast = None
+        self.axis_state = {}
+        self.t0 = time.time()
+        self.setup_display()
+        self.rescan(first=True)
+
+    # ---------------------------------------------------------------- setup
+    def setup_display(self):
+        if self.cfg.get("fullscreen", True):
+            self.screen = pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
+        else:
+            self.screen = pygame.display.set_mode((1600, 900))
+        self.W, self.H = self.screen.get_size()
+        self.s = s = min(self.W / 1920, self.H / 1080)
+        ui = "Segoe UI,SF Pro Display,Helvetica,Arial"
+        sb = "Segoe UI Semibold,Segoe UI,Arial"
+        light = "Segoe UI Light,Segoe UI,Arial"
+        black = "Segoe UI Black,Arial Black,Arial"
+        self.f = {
+            "tab": font("Segoe UI Bold,Segoe UI,Arial", 36 * s, True),
+            "tab_dim": font(light, 36 * s),
+            "clock": font(light, 40 * s),
+            "sel": font(ui, 32 * s),
+            "badge": font(black, 17 * s, True),
+            "title": font(black, 96 * s, True),
+            "sub": font(ui, 32 * s),
+            "subtitle": font("Segoe UI Semilight,Segoe UI Light,Segoe UI,Arial", 40 * s),
+            "pill": font(sb, 24 * s),
+            "btn": font(sb, 32 * s),
+            "card_h": font(sb, 24 * s),
+            "card": font(ui, 26 * s),
+            "card_big": font(light, 46 * s),
+            "menu_h": font(sb, 34 * s),
+            "menu": font(ui, 29 * s),
+            "menu_v": font(ui, 26 * s),
+            "small": font(ui, 22 * s),
+            "grid": font(ui, 22 * s),
+            "search": font(light, 44 * s),
+            "toast": font(ui, 26 * s),
+            "initial": font(black, 46 * s, True),
+        }
+        self.tile = int(104 * s)
+        self.tile_sel = int(168 * s)
+        self.gap = int(12 * s)
+        self.left = int(96 * s)
+        self.row_y = int(126 * s)
+        self.cache = {}
+        self.scroll = 0.0
+        self.scales = {}
+        self.bg_cur = self.bg_prev = self.bg_for = None
+        self.bg_fade = 1.0
+        self.vignette = self.make_vignette()
+
+    # ---------------------------------------------------------------- data
+    def rescan(self, first=False, force_art=False):
+        sel_id = self.sel["id"] if getattr(self, "games", None) and self.sel else None
+        self.all_games, self.steam = scan_all(self.cfg)
+        self.steam_user = steam_profile(self.steam)
+        self.tracker.set_games(self.all_games)
+        self.apply_tab(keep=sel_id)
+        if self.cfg.get("auto_artwork", True) or force_art:
+            self.fetcher.submit(self.all_games, force=force_art)
+
+    def apply_tab(self, keep=None):
+        t = self.TABS[self.tab]
+        show_hidden = self.cfg.get("show_hidden", False)
+        games = [g for g in self.all_games if show_hidden or not g["hidden"]]
+        fav = set(self.cfg.get("favorites", []))
+        status = self.cfg.get("status", {})
+        recent = time.time() - 21 * 86400
+        if t == "Semua":
+            self.games = games
+        elif t == "Favorit":
+            self.games = [g for g in games if g["id"] in fav]
+        elif t == "Dimainkan":
+            self.games = [g for g in games if status.get(g["id"]) == "playing"
+                          or (g["last"] > recent and status.get(g["id"]) != "done")]
+        elif t == "Tamat":
+            self.games = [g for g in games if status.get(g["id"]) == "done"]
+        else:
+            self.games = [g for g in games if g["source"] == t]
+        if keep:
+            self.index = next((i for i, g in enumerate(self.games) if g["id"] == keep), self.index)
+        self.index = min(self.index, max(0, len(self.games) - 1))
+        self.scales = {}
+
+    def refresh_game(self, gid):
+        g = next((x for x in self.all_games if x["id"] == gid), None)
+        if not g:
+            return
+        meta = read_json(META_PATH, {}).get(gid, {})
+        if g["source"] == "Folder":
+            g["appid"] = g["appid"] or meta.get("appid")
+            g["size"] = g["size"] or meta.get("size")
+        g["developer"] = meta.get("developer")
+        g["genre"] = meta.get("genre")
+        g["display"] = meta.get("name") or g["title"]
+        resolve_art(g, self.steam)
+        self.cache = {k: v for k, v in self.cache.items() if not (len(k) > 1 and k[1] == gid)}
+        if self.bg_for == gid:
+            self.bg_for = None
+
+    @property
+    def sel(self):
+        return self.games[self.index] if 0 <= self.index < len(self.games) else None
+
+    def player_name(self):
+        return self.cfg.get("display_name") or getattr(self, "steam_user", {}).get("name") or username()
+
+    def avatar_path(self):
+        p = self.cfg.get("avatar_path")
+        if p and Path(p).exists():
+            return Path(p)
+        return getattr(self, "steam_user", {}).get("avatar")
+
+    def use_steam_avatar(self):
+        self.cfg["avatar_path"] = ""
+        self.save_cfg()
+        for old in SCRIPT_DIR.glob("avatar.*"):
+            old.unlink(missing_ok=True)
+        self.cache = {k: v for k, v in self.cache.items() if k[0] != "avatar"}
+        self.notify(_("Foto profil diperbarui"))
+        self.open_menu("profile", keep_i=5)
+
+    def avatar_img(self, d):
+        key = ("avatar", "me", d, str(self.avatar_path()), self.player_name()[:1])
+        if key in self.cache:
+            return self.cache[key]
+        av = pygame.Surface((d, d), pygame.SRCALPHA)
+        ap = self.avatar_path()
+        src = self.load(ap) if ap else None
+        if src:
+            img = self.fill_crop(src, (d, d), 0.35).convert_alpha()
+            mask = pygame.Surface((d, d), pygame.SRCALPHA)
+            pygame.draw.circle(mask, (255, 255, 255, 255), (d // 2, d // 2), d // 2)
+            img.blit(mask, (0, 0), special_flags=pygame.BLEND_RGBA_MIN)
+            av.blit(img, (0, 0))
+        else:
+            pygame.draw.circle(av, (52, 120, 255), (d // 2, d // 2), d // 2)
+            f = font("Segoe UI Semibold,Segoe UI,Arial", d * 0.5)
+            ini = f.render(self.player_name()[:1].upper(), True, WHITE)
+            av.blit(ini, ini.get_rect(center=(d // 2, d // 2 + 1)))
+        self.cache[key] = av
+        return av
+
+    def pick_avatar(self):
+        path = None
+        try:
+            import tkinter as tk
+            from tkinter import filedialog
+            if self.cfg.get("fullscreen", True):
+                pygame.display.iconify()
+            root = tk.Tk()
+            root.withdraw()
+            root.attributes("-topmost", True)
+            path = filedialog.askopenfilename(title=_("Pilih foto profil"),
+                                              filetypes=[("Image", "*.png *.jpg *.jpeg *.bmp *.webp")])
+            root.destroy()
+        except Exception as e:
+            print("avatar:", e)
+        self.summon_force()
+        if path:
+            ext = Path(path).suffix.lower()
+            dst = SCRIPT_DIR / f"avatar{ext}"
+            try:
+                for old in SCRIPT_DIR.glob("avatar.*"):
+                    old.unlink(missing_ok=True)
+                dst.write_bytes(Path(path).read_bytes())
+                self.cfg["avatar_path"] = str(dst)
+                self.save_cfg()
+                self.cache = {k: v for k, v in self.cache.items() if k[0] not in ("avatar", "raw")}
+                self.notify(_("Foto profil diperbarui"))
+            except Exception as e:
+                self.notify(str(e))
+        self.open_menu("profile")
+
+    def open_text_input(self, kind):
+        if kind == "name":
+            self.overlay = {"type": "input", "kind": "name", "title": _("Nama tampilan"), "icon": "user",
+                            "value": self.cfg.get("display_name") or self.player_name(),
+                            "hint": "", "placeholder": _("Ketik nama…"), "keys": _("Enter simpan    Esc batal")}
+        pygame.key.start_text_input()
+
+    def save_cfg(self):
+        write_json(CONFIG_PATH, self.cfg)
+
+    def add_stat(self, gid, seconds=0):
+        add_stat(gid, seconds)
+
+    # ---------------------------------------------------------------- gambar
+    def load(self, path):
+        key = ("raw", str(path))
+        if key not in self.cache:
+            img = None
+            if path:
+                try:
+                    img = pygame.image.load(str(path))
+                    img = img.convert_alpha() if str(path).lower().endswith(".png") else img.convert()
+                except Exception:
+                    img = None
+            self.cache[key] = img
+        return self.cache[key]
+
+    @staticmethod
+    def fill_crop(img, size, anchor_y=0.5):
+        iw, ih = img.get_size()
+        sc = max(size[0] / iw, size[1] / ih)
+        nw, nh = max(size[0], int(iw * sc + 0.5)), max(size[1], int(ih * sc + 0.5))
+        img = pygame.transform.smoothscale(img, (nw, nh))
+        return img.subsurface(((nw - size[0]) // 2, int((nh - size[1]) * anchor_y), size[0], size[1])).copy()
+
+    @staticmethod
+    def rounded(surf, r):
+        mask = pygame.Surface(surf.get_size(), pygame.SRCALPHA)
+        pygame.draw.rect(mask, (255, 255, 255, 255), mask.get_rect(), border_radius=r)
+        out = surf.convert_alpha()
+        out.blit(mask, (0, 0), special_flags=pygame.BLEND_RGBA_MIN)
+        return out
+
+    def hue(self, g):
+        return sum(ord(c) * (i + 7) for i, c in enumerate(g["title"])) % 360
+
+    def gen_art(self, g, size, big=False):
+        surf = pygame.Surface(size)
+        h = self.hue(g)
+        c1, c2 = pygame.Color(0), pygame.Color(0)
+        c1.hsva = (h, 60, 62 if not big else 40, 100)
+        c2.hsva = ((h + 45) % 360, 80, 16 if not big else 8, 100)
+        w, hh = size
+        step = 2 if big else 1
+        for y in range(0, hh, step):
+            t = y / hh
+            pygame.draw.rect(surf, [int(lerp(c1[i], c2[i], t)) for i in range(3)], (0, y, w, step))
+        glow = pygame.Surface(size, pygame.SRCALPHA)
+        pygame.draw.circle(glow, (*c1[:3], 60), (int(w * 0.8), int(hh * 0.25)), int(min(w, hh) * 0.6))
+        surf.blit(glow, (0, 0))
+        if not big:
+            words = re.findall(r"[A-Za-z0-9]+", clean_title(g["display"]))
+            ini = "".join(w[0] for w in words[:2]).upper() or "?"
+            f = font("Segoe UI Black,Arial Black,Arial", hh * 0.38, True)
+            t = f.render(ini, True, WHITE)
+            surf.blit(t, t.get_rect(center=(w // 2, int(hh * 0.46))))
+        return surf
+
+    def tile_img(self, g, px):
+        key = ("tile", g["id"], px)
+        if key not in self.cache:
+            src = self.load(g.get("cover")) or self.load(g.get("hero"))
+            img = self.fill_crop(src, (px, px), 0.12) if src else self.gen_art(g, (px, px))
+            self.cache[key] = self.rounded(img, max(6, int(px * 0.12)))
+        return self.cache[key]
+
+    def cover_img(self, g, w, h):
+        key = ("cover", g["id"], w, h)
+        if key not in self.cache:
+            src = self.load(g.get("cover")) or self.load(g.get("hero"))
+            img = self.fill_crop(src, (w, h), 0.2) if src else self.gen_art(g, (w, h))
+            self.cache[key] = self.rounded(img, int(10 * self.s))
+        return self.cache[key]
+
+    def bg_img(self, g):
+        key = ("bg", g["id"])
+        if key not in self.cache:
+            src = self.load(g.get("hero"))
+            if src:
+                img = self.fill_crop(src, (self.W, self.H), 0.3)
+            else:
+                cov = self.load(g.get("cover"))
+                if cov:
+                    img = self.fill_crop(cov, (self.W, self.H), 0.25)
+                    small = pygame.transform.smoothscale(img, (max(1, self.W // 30), max(1, self.H // 30)))
+                    img = pygame.transform.smoothscale(small, (self.W, self.H))
+                else:
+                    img = self.gen_art(g, (self.W, self.H), big=True)
+            self.cache[key] = img.convert()
+        return self.cache[key]
+
+    def logo_img(self, g, max_w, max_h):
+        key = ("logo", g["id"], max_w, max_h)
+        if key not in self.cache:
+            src = self.load(g.get("logo"))
+            if src:
+                sc = min(max_w / src.get_width(), max_h / src.get_height())
+                src = pygame.transform.smoothscale(src, (max(1, int(src.get_width() * sc)), max(1, int(src.get_height() * sc))))
+            self.cache[key] = src
+        return self.cache[key]
+
+    def make_vignette(self):
+        W, H = self.W, self.H
+        v = pygame.Surface((W, H), pygame.SRCALPHA)
+        for x in range(0, W, 4):
+            a = int(150 * max(0.0, 1 - x / (W * 0.55)) ** 1.8)
+            pygame.draw.rect(v, (*BG_DARK, a), (x, 0, 4, H))
+        bottom = pygame.Surface((W, H), pygame.SRCALPHA)
+        for y in range(0, H, 3):
+            a = int(215 * max(0.0, (y / H - 0.52) / 0.48) ** 1.4)
+            pygame.draw.rect(bottom, (*BG_DARK, a), (0, y, W, 3))
+        v.blit(bottom, (0, 0))
+        top = pygame.Surface((W, int(H * 0.36)), pygame.SRCALPHA)
+        for y in range(top.get_height()):
+            a = int(175 * (1 - y / top.get_height()) ** 1.5)
+            pygame.draw.line(top, (*BG_DARK, a), (0, y), (W, y))
+        v.blit(top, (0, 0))
+        return v
+
+    def text(self, key, s, color=WHITE):
+        return self.f[key].render(str(s), True, color)
+
+    def fit(self, surf, max_w):
+        if surf.get_width() <= max_w:
+            return surf
+        return surf.subsurface((0, 0, max(1, max_w), surf.get_height()))
+
+    def shadow_text(self, key, s, pos, color=WHITE, alpha=130, off=3):
+        sh = self.text(key, s, (0, 0, 0))
+        sh.set_alpha(alpha)
+        self.screen.blit(sh, (pos[0] + off, pos[1] + off))
+        self.screen.blit(self.text(key, s, color), pos)
+
+    def notify(self, msg):
+        self.toast = (msg, time.time())
+
+    # ---------------------------------------------------------------- aksi
+    def play_selected(self):
+        g = self.sel
+        if not g:
+            return
+        self.sounds.play("select")
+        gid = g["id"]
+        if gid in self.tracker.running:      # game sudah jalan -> kembali ke game
+            pygame.display.iconify()
+            return
+        err = launch(g)
+        if err:
+            self.notify(_("Gagal menjalankan: {}").format(err))
+            return
+        self.add_stat(gid)
+        g["last"] = time.time()
+        self.notify(_("Memulai {}…").format(g['display']))
+        self.draw()
+        pygame.display.flip()
+        pygame.time.wait(700)
+        if self.cfg.get("fullscreen", True):
+            pygame.display.iconify()
+
+    def summon(self):
+        """Munculkan launcher ke depan (dipanggil dari controller saat sedang main game)."""
+        if self.focused and pygame.display.get_active():
+            return
+        if sys.platform == "win32":
+            try:
+                import ctypes
+                user32 = ctypes.windll.user32
+                hwnd = pygame.display.get_wm_info().get("window")
+                user32.ShowWindow(hwnd, 9)                  # SW_RESTORE
+                user32.keybd_event(0x12, 0, 0, 0)           # tekan Alt agar Windows mengizinkan fokus
+                user32.SetForegroundWindow(hwnd)
+                user32.keybd_event(0x12, 0, 2, 0)
+            except Exception as e:
+                print("summon:", e)
+        self.sounds.play("select")
+        self.notify(_("Launcher dipanggil"))
+
+    def switch_tab(self, i):
+        self.tab = i % len(self.TABS)
+        self.index = 0
+        self.scroll = 0
+        self.apply_tab()
+        self.sounds.play("move")
+
+    def open_menu(self, kind, keep_i=0):
+        self.sounds.play("select")
+        g = self.sel
+        if kind == "settings":
+            on_off = lambda v: _("Aktif") if v else _("Mati")
+            items = [
+                ("globe", _("Bahasa"), lambda: "Bahasa Indonesia" if LANG["code"] == "id" else "English", self.toggle_lang),
+                ("monitor", _("Mode layar"), lambda: _("Layar penuh") if self.cfg.get("fullscreen", True) else _("Jendela"), self.toggle_fullscreen),
+                ("sound", _("Suara navigasi"), lambda: on_off(self.cfg.get("ui_sounds", True)), self.toggle_sound),
+                ("image", _("Cari artwork otomatis"), lambda: on_off(self.cfg.get("auto_artwork", True)), self.toggle_art),
+                ("eye", _("Tampilkan game tersembunyi"), lambda: _("Ya") if self.cfg.get("show_hidden") else _("Tidak"), self.toggle_hidden),
+                ("rocket", _("Buka saat Windows menyala"), lambda: on_off(startup_link().exists()), self.toggle_startup),
+                ("gamepad", _("Panggil dari dalam game"), lambda: _("Tombol PS / Share+Options"), None),
+                ("monitor", _("Mode konsol"), lambda: on_off(self.cfg.get("console_mode")), self.toggle_console),
+                ("key", _("SteamGridDB API key"), lambda: _("Terpasang") if self.cfg.get("steamgriddb_api_key") else _("Belum diisi"), self.open_key_input),
+                ("store", _("Dapatkan API key (browser)"), None, lambda: open_path("https://www.steamgriddb.com/profile/preferences/api")),
+                ("refresh", _("Scan ulang game"), None, lambda: (self.rescan(), self.notify(_("{} game ditemukan").format(len(self.all_games))))),
+                ("image", _("Unduh ulang semua artwork"), None, self.redownload_all),
+                ("folder", _("Buka folder game"), None, self.open_game_folder),
+                ("file", _("Edit config.json"), None, lambda: open_path(CONFIG_PATH)),
+                ("exit", _("Keluar dari launcher"), None, self.quit),
+            ]
+            self.overlay = {"type": "menu", "title": _("Pengaturan"), "icon": "gear", "items": items, "i": keep_i}
+        elif kind == "profile":
+            total = sum(x["playtime"] for x in self.all_games)
+            most = max(self.all_games, key=lambda x: x["playtime"], default=None)
+            recent = max(self.all_games, key=lambda x: x["last"], default=None)
+            items = [
+                ("gamepad", _("Jumlah game"), lambda: str(len(self.all_games)), None),
+                ("clock", _("Total waktu bermain"), lambda: human_time(total), None),
+                ("play", _("Paling sering dimainkan"), lambda: most["display"] if most and most["playtime"] else "-", None),
+                ("check", _("Terakhir dimainkan"), lambda: recent["display"] if recent and recent["last"] else "-", None),
+                ("image", _("Ganti foto profil"), None, self.pick_avatar),
+                ("store", _("Pakai foto profil Steam"), None, self.use_steam_avatar),
+                ("user", _("Ubah nama"), lambda: self.player_name(), lambda: self.open_text_input("name")),
+                ("store", _("Buka Steam"), None, lambda: open_path("steam://open/games")),
+                ("exit", _("Keluar dari launcher"), None, self.quit),
+            ]
+            self.overlay = {"type": "menu", "title": self.player_name(), "icon": "avatar", "items": items, "i": keep_i or 4}
+        elif kind == "power":
+            items = [
+                ("moon", _("Mode tidur"), None, lambda: self.confirm_power("sleep")),
+                ("refresh", _("Mulai ulang PC"), None, lambda: self.confirm_power("restart")),
+                ("power", _("Matikan PC"), None, lambda: self.confirm_power("shutdown")),
+                ("exit", _("Keluar dari launcher"), None, self.quit),
+            ]
+            self.overlay = {"type": "menu", "title": _("Daya"), "icon": "power", "items": items, "i": 0}
+        elif kind == "confirm":
+            pass
+        elif kind == "options" and g:
+            fav = g["id"] in self.cfg.get("favorites", [])
+            st = self.cfg.get("status", {}).get(g["id"])
+            st_label = {"playing": _("Sedang dimainkan"), "done": _("Tamat")}.get(st, _("Belum ada status"))
+            items = [
+                ("play", _("Mainkan"), None, lambda: (self.close_overlay(), self.play_selected())),
+                ("star", _("Hapus dari Favorit") if fav else _("Tambah ke Favorit"), None, lambda: self.toggle_fav(g)),
+                ("flag", _("Status"), lambda: st_label, lambda: self.cycle_status(g)),
+                ("image", _("Buka tangkapan layar"), lambda: str(len(shots_for(self.cfg, g["display"]))), lambda: self.open_shots(g)),
+                ("folder", _("Buka lokasi file"), None, lambda: open_path(g["install"] or Path(g["launch"]).parent)),
+                ("image", _("Cari ulang artwork game ini"), None, lambda: self.redownload([g])),
+                ("eye_off" if not g["hidden"] else "eye", _("Sembunyikan dari beranda") if not g["hidden"] else _("Tampilkan lagi di beranda"), None, lambda: self.toggle_hide(g)),
+            ]
+            if g.get("appid"):
+                items.append(("store", _("Lihat di Steam"), None, lambda: open_path(f"steam://store/{g['appid']}")))
+            items.append(("info", _("Info"), lambda: f"{g['source']} · ID {g.get('appid') or '-'}", None))
+            self.overlay = {"type": "menu", "title": g["display"], "icon": "dots", "items": items, "i": keep_i}
+        elif kind in ("library", "search"):
+            self.overlay = {"type": "grid", "mode": kind, "query": "", "i": 0, "scroll": 0.0}
+            if kind == "search":
+                pygame.key.start_text_input()
+
+    def close_overlay(self):
+        if self.overlay and self.overlay.get("type") in ("grid", "input"):
+            pygame.key.stop_text_input()
+        self.overlay = None
+
+    def open_key_input(self):
+        self.overlay = {"type": "input", "title": _("SteamGridDB API key"), "icon": "key",
+                        "value": self.cfg.get("steamgriddb_api_key", ""), "back_to": "settings"}
+        pygame.key.start_text_input()
+
+    def paste_text(self):
+        try:
+            t = pygame.scrap.get_text()
+            if t:
+                return t
+        except Exception:
+            pass
+        if sys.platform == "win32":
+            try:
+                return subprocess.run(["powershell", "-NoProfile", "-Command", "Get-Clipboard"], capture_output=True,
+                                      text=True, creationflags=NO_WINDOW_FLAG, timeout=10).stdout
+            except Exception:
+                pass
+        return ""
+
+    def save_key(self, key):
+        key = key.strip()
+        self.close_overlay()
+        if not key:
+            self.cfg["steamgriddb_api_key"] = ""
+            self.save_cfg()
+            self.notify(_("API key dihapus"))
+            return
+        self.notify(_("Memeriksa API key…"))
+
+        def work():
+            if ArtFetcher.check_sgdb_key(key):
+                self.cfg["steamgriddb_api_key"] = key
+                self.save_cfg()
+                self.notify(_("API key valid. Mencari logo & artwork…"))
+                self.fetcher.submit([g for g in self.all_games if not (g.get("cover") and g.get("hero") and g.get("logo"))], retry=True)
+            else:
+                self.notify(_("API key tidak valid"))
+        threading.Thread(target=work, daemon=True).start()
+
+    def quit(self):
+        self.running = False
+
+    def toggle_lang(self):
+        LANG["code"] = "en" if LANG["code"] == "id" else "id"
+        self.cfg["language"] = LANG["code"]
+        self.save_cfg()
+        self.cache = {k: v for k, v in self.cache.items() if k[0] != "libtile"}
+        i = self.overlay["i"] if self.overlay else 0
+        self.open_menu("settings", keep_i=i)  # buka ulang agar label ikut berganti
+        self.notify(_("Bahasa: Indonesia"))
+
+    def toggle_fullscreen(self):
+        self.cfg["fullscreen"] = not self.cfg.get("fullscreen", True)
+        self.save_cfg()
+        self.setup_display()
+
+    def toggle_sound(self):
+        self.cfg["ui_sounds"] = self.sounds.enabled = not self.cfg.get("ui_sounds", True)
+        self.save_cfg()
+
+    def toggle_art(self):
+        self.cfg["auto_artwork"] = not self.cfg.get("auto_artwork", True)
+        self.save_cfg()
+        if self.cfg["auto_artwork"]:
+            self.fetcher.submit(self.all_games)
+
+    def toggle_hidden(self):
+        self.cfg["show_hidden"] = not self.cfg.get("show_hidden", False)
+        self.save_cfg()
+        self.apply_tab(keep=self.sel["id"] if self.sel else None)
+
+    def toggle_startup(self):
+        err = set_startup(not startup_link().exists())
+        self.notify(err or (_("Launcher akan terbuka saat Windows menyala") if startup_link().exists() else _("Autostart dimatikan")))
+
+    def toggle_fav(self, g):
+        fav = list(self.cfg.get("favorites", []))
+        if g["id"] in fav:
+            fav.remove(g["id"])
+            msg = _("{} dihapus dari Favorit")
+        else:
+            fav.append(g["id"])
+            msg = _("{} ditambahkan ke Favorit")
+        self.cfg["favorites"] = fav
+        self.save_cfg()
+        self.notify(msg.format(g["display"]))
+        self.open_menu("options", keep_i=1)
+        self.apply_tab(keep=g["id"])
+
+    def cycle_status(self, g):
+        st = dict(self.cfg.get("status", {}))
+        nxt = {None: "playing", "playing": "done", "done": None}[st.get(g["id"])]
+        if nxt:
+            st[g["id"]] = nxt
+        else:
+            st.pop(g["id"], None)
+        self.cfg["status"] = st
+        self.save_cfg()
+        label = {"playing": _("Sedang dimainkan"), "done": _("Tamat")}.get(nxt, _("Belum ada status"))
+        self.notify(_("Status {}: {}").format(g["display"], label))
+        self.open_menu("options", keep_i=2)
+        self.apply_tab(keep=g["id"])
+
+    def open_shots(self, g):
+        d = screenshot_root(self.cfg) / shot_dirname(g["display"])
+        d.mkdir(parents=True, exist_ok=True)
+        open_path(d)
+
+    def screenshot(self):
+        title = "Desktop"
+        running = [x for x in self.all_games if x["id"] in self.tracker.running]
+        if running:
+            title = running[0]["display"]
+        elif self.focused and self.sel:
+            title = self.sel["display"]
+
+        def work():
+            path = take_screenshot(self.cfg, title)
+            if path:
+                self.sounds.play("shutter")
+                self.notify(_("Tangkapan layar disimpan"))
+                self.cache = {k: v for k, v in self.cache.items() if k[0] != "shot"}
+            else:
+                self.notify(_("Gagal mengambil tangkapan layar"))
+        threading.Thread(target=work, daemon=True).start()
+
+    def toggle_console(self):
+        self.cfg["console_mode"] = not self.cfg.get("console_mode", False)
+        self.save_cfg()
+        self.notify(_("Muncul lagi setelah game ditutup") if self.cfg["console_mode"] else _("Mode konsol") + ": " + _("Mati"))
+
+    def confirm_power(self, action):
+        label = {"sleep": _("Mode tidur"), "restart": _("Mulai ulang PC"), "shutdown": _("Matikan PC")}[action]
+        items = [
+            ("check", _("Ya, lanjutkan"), None, lambda: self.do_power(action)),
+            ("exit", _("Batal"), None, lambda: self.open_menu("power")),
+        ]
+        self.overlay = {"type": "menu", "title": label + " — " + _("Yakin?"), "icon": "power", "items": items, "i": 1,
+                        "note": _("Semua pekerjaan yang belum disimpan akan hilang") if action != "sleep" else None}
+
+    def do_power(self, action):
+        self.close_overlay()
+        if sys.platform != "win32":
+            self.notify(_("Hanya tersedia di Windows"))
+            return
+        cmd = {"shutdown": ["shutdown", "/s", "/t", "0"], "restart": ["shutdown", "/r", "/t", "0"],
+               "sleep": ["rundll32.exe", "powrprof.dll,SetSuspendState", "0,1,0"]}[action]
+        try:
+            subprocess.Popen(cmd, creationflags=NO_WINDOW_FLAG)
+        except Exception as e:
+            self.notify(str(e))
+
+    def summon_force(self):
+        self.focused = False
+        self.summon()
+        self.focused = True
+
+    def toggle_hide(self, g):
+        hidden = set(self.cfg.get("hidden", []))
+        hidden.symmetric_difference_update({g["id"]})
+        self.cfg["hidden"] = sorted(hidden)
+        g["hidden"] = g["id"] in hidden
+        self.save_cfg()
+        self.close_overlay()
+        self.apply_tab()
+        self.notify((_("{} disembunyikan") if g["hidden"] else _("{} ditampilkan lagi")).format(g['display']))
+
+    def redownload(self, games):
+        for g in games:
+            d = ART_DIR / safe_name(g["id"])
+            for f in d.glob("*.*"):
+                f.unlink(missing_ok=True)
+        self.fetcher.submit(games, force=True)
+        self.close_overlay()
+        self.notify(_("Mencari artwork…"))
+
+    def redownload_all(self):
+        self.redownload(self.all_games)
+
+    def open_game_folder(self):
+        for p in self.cfg.get("game_folders", []):
+            if Path(p).is_dir():
+                open_path(p)
+                return
+        self.notify(_("Folder game tidak ditemukan. Cek config.json"))
+
+    # ---------------------------------------------------------------- input
+    def nav(self, d):
+        """d: 'left' | 'right' | 'up' | 'down' | 'ok' | 'back' | 'l1' | 'r1'"""
+        ov = self.overlay
+        if ov:
+            return self.nav_overlay(d)
+        if d == "back":
+            if self.zone != "row":
+                self.zone = "row"
+                self.sounds.play("back")
+            else:
+                self.open_menu("profile")
+            return
+        if d in ("l1", "r1"):
+            self.switch_tab(self.tab + (1 if d == "r1" else -1))
+            return
+        if self.zone == "top":
+            if d in ("left", "right"):
+                self.top_index = max(0, min(len(self.TABS) + len(self.TOP_ICONS) - 1, self.top_index + (1 if d == "right" else -1)))
+                self.sounds.play("move")
+            elif d == "down":
+                self.zone = "row"
+                self.sounds.play("move")
+            elif d == "ok":
+                if self.top_index < len(self.TABS):
+                    self.switch_tab(self.top_index)
+                else:
+                    self.open_menu(self.TOP_ICONS[self.top_index - len(self.TABS)])
+        elif self.zone == "row":
+            if d in ("left", "right") and self.games:
+                n = len(self.games)  # indeks n = tile Pustaka
+                new = max(0, min(n, self.index + (1 if d == "right" else -1)))
+                if new != self.index:
+                    self.index = new
+                    self.sounds.play("move")
+            elif d == "up":
+                self.zone = "top"
+                self.top_index = self.tab
+                self.sounds.play("move")
+            elif d == "down" and self.index < len(self.games):
+                self.zone = "actions"
+                self.action_index = 0
+                self.sounds.play("move")
+            elif d == "ok":
+                if self.index >= len(self.games):
+                    self.open_menu("library")
+                else:
+                    self.play_selected()
+        elif self.zone == "actions":
+            if d in ("left", "right"):
+                self.action_index = 1 if d == "right" else 0
+                self.sounds.play("move")
+            elif d == "up":
+                self.zone = "row"
+                self.sounds.play("move")
+            elif d == "ok":
+                if self.action_index == 0:
+                    self.play_selected()
+                else:
+                    self.open_menu("options")
+
+    def grid_games(self):
+        ov = self.overlay
+        q = norm(ov.get("query", ""))
+        show_hidden = self.cfg.get("show_hidden", False)
+        games = [g for g in self.all_games if show_hidden or not g["hidden"] or ov["mode"] == "library"]
+        if q:
+            games = [g for g in games if q in norm(g["display"]) or q in norm(g["title"])]
+        return sorted(games, key=lambda g: g["display"].lower())
+
+    def nav_overlay(self, d):
+        ov = self.overlay
+        if ov["type"] == "input":
+            if d == "ok":
+                if ov.get("kind") == "name":
+                    self.cfg["display_name"] = ov["value"].strip()
+                    self.save_cfg()
+                    self.close_overlay()
+                    self.notify(_("Nama disimpan"))
+                    self.open_menu("profile", keep_i=6)
+                else:
+                    self.save_key(ov["value"])
+            elif d == "back":
+                self.close_overlay()
+                if ov.get("kind") == "name":
+                    self.open_menu("profile", keep_i=6)
+                else:
+                    self.open_menu("settings", keep_i=8)
+            return
+        if d == "back":
+            self.sounds.play("back")
+            self.close_overlay()
+            return
+        if ov["type"] == "menu":
+            items = ov["items"]
+            if d in ("up", "down"):
+                ov["i"] = (ov["i"] + (1 if d == "down" else -1)) % len(items)
+                self.sounds.play("move")
+            elif d == "ok":
+                action = items[ov["i"]][3]
+                if action:
+                    self.sounds.play("select")
+                    action()
+        else:
+            games = self.grid_games()
+            cols = self.grid_cols()
+            if not games:
+                return
+            step = {"left": -1, "right": 1, "up": -cols, "down": cols}.get(d)
+            if step:
+                ov["i"] = max(0, min(len(games) - 1, ov["i"] + step))
+                self.sounds.play("move")
+            elif d == "ok":
+                g = games[ov["i"]]
+                self.close_overlay()
+                if g["hidden"] and not self.cfg.get("show_hidden"):
+                    self.toggle_hide(g)
+                self.tab = 0
+                self.apply_tab(keep=g["id"])
+                self.zone = "row"
+                self.sounds.play("select")
+
+    def handle(self, e):
+        if e.type == pygame.QUIT:
+            return False
+        if e.type in (pygame.WINDOWFOCUSGAINED, getattr(pygame, "WINDOWRESTORED", -1), getattr(pygame, "WINDOWSHOWN", -1)):
+            self.focused = True
+            self.pad_down.clear()
+            return True
+        if e.type in (pygame.WINDOWFOCUSLOST, getattr(pygame, "WINDOWMINIMIZED", -1)):
+            self.focused = False
+            self.pad_down.clear()
+            return True
+        # ---- controller saat launcher di belakang: HANYA tombol panggil yang diproses ----
+        if e.type == pygame.CONTROLLERBUTTONDOWN:
+            self.pad_down.add(e.button)
+            if e.button == pygame.CONTROLLER_BUTTON_BACK:
+                self.back_down_at = time.time()
+                self.combo_used = False
+            combo = {pygame.CONTROLLER_BUTTON_BACK, pygame.CONTROLLER_BUTTON_START} <= self.pad_down
+            if combo:
+                self.combo_used = True
+            if e.button == pygame.CONTROLLER_BUTTON_GUIDE or combo:
+                if not self.focused:
+                    self.summon()
+                    return True
+                if combo:
+                    return True
+            if not self.focused:
+                return True
+        elif e.type == pygame.CONTROLLERBUTTONUP:
+            self.pad_down.discard(e.button)
+            # Share/Create ditekan sebentar (tanpa Options) = screenshot
+            if e.button == pygame.CONTROLLER_BUTTON_BACK and not self.combo_used and self.back_down_at \
+                    and time.time() - self.back_down_at < 0.6:
+                self.screenshot()
+            if e.button == pygame.CONTROLLER_BUTTON_BACK:
+                self.back_down_at = 0
+            return True
+        elif e.type in (pygame.CONTROLLERAXISMOTION, pygame.JOYBUTTONDOWN, pygame.JOYHATMOTION) and not self.focused:
+            return True
+        ov = self.overlay
+        typing = ov and (ov.get("mode") == "search" or ov.get("type") == "input")
+        if e.type == pygame.TEXTINPUT and typing:
+            if ov["type"] == "input":
+                ov["value"] += e.text
+            else:
+                ov["query"] += e.text
+                ov["i"] = 0
+            return True
+        if e.type == pygame.KEYDOWN:
+            k = e.key
+            if typing and ov["type"] == "input":
+                if k == pygame.K_v and e.mod & pygame.KMOD_CTRL:
+                    ov["value"] += self.paste_text().strip()
+                    return True
+                if k == pygame.K_BACKSPACE:
+                    ov["value"] = ov["value"][:-1]
+                    return True
+                if k == pygame.K_DELETE:
+                    ov["value"] = ""
+                    return True
+            if typing and ov.get("mode") == "search" and k == pygame.K_BACKSPACE:
+                ov["query"] = ov["query"][:-1]
+                ov["i"] = 0
+                return True
+            if not typing and ((k == pygame.K_f and e.mod & pygame.KMOD_CTRL) or (k == pygame.K_SLASH and not ov)):
+                self.open_menu("search")
+                return True
+            keymap = {
+                pygame.K_LEFT: "left", pygame.K_RIGHT: "right", pygame.K_UP: "up", pygame.K_DOWN: "down",
+                pygame.K_RETURN: "ok", pygame.K_KP_ENTER: "ok", pygame.K_ESCAPE: "back",
+            }
+            if not typing:
+                keymap.update({pygame.K_a: "left", pygame.K_d: "right", pygame.K_w: "up", pygame.K_s: "down",
+                               pygame.K_SPACE: "ok", pygame.K_q: "l1", pygame.K_e: "r1", pygame.K_BACKSPACE: "back"})
+            if k == pygame.K_TAB:
+                self.nav("l1" if e.mod & pygame.KMOD_SHIFT else "r1")
+            elif k == pygame.K_F5:
+                self.rescan()
+                self.notify(_("{} game ditemukan").format(len(self.all_games)))
+            elif k == pygame.K_F11:
+                self.toggle_fullscreen()
+            elif k in keymap:
+                if keymap[k] == "back" and not ov and self.zone == "row" and k == pygame.K_ESCAPE:
+                    self.open_menu("profile")  # Esc di beranda = menu profil (berisi Keluar)
+                else:
+                    self.nav(keymap[k])
+        # ---- controller (pemetaan seragam PS/Xbox) ----
+        elif e.type == pygame.CONTROLLERDEVICEADDED and sdl_controller:
+            try:
+                c = sdl_controller.Controller(e.device_index)
+                self.controllers[e.device_index] = c
+                self.ctrl_joy_ids.add(c.as_joystick().get_instance_id())
+            except Exception:
+                pass
+        elif e.type == pygame.CONTROLLERBUTTONDOWN:
+            m = {pygame.CONTROLLER_BUTTON_A: "ok", pygame.CONTROLLER_BUTTON_B: "back",
+                 pygame.CONTROLLER_BUTTON_DPAD_LEFT: "left", pygame.CONTROLLER_BUTTON_DPAD_RIGHT: "right",
+                 pygame.CONTROLLER_BUTTON_DPAD_UP: "up", pygame.CONTROLLER_BUTTON_DPAD_DOWN: "down",
+                 pygame.CONTROLLER_BUTTON_LEFTSHOULDER: "l1", pygame.CONTROLLER_BUTTON_RIGHTSHOULDER: "r1"}
+            if e.button in m:
+                self.nav(m[e.button])
+            elif e.button == pygame.CONTROLLER_BUTTON_START:
+                self.open_menu("settings") if not ov else self.close_overlay()
+            elif e.button == pygame.CONTROLLER_BUTTON_Y:
+                self.open_menu("search")
+            elif e.button == pygame.CONTROLLER_BUTTON_X and not ov and self.sel:
+                self.open_menu("options")
+        elif e.type == pygame.CONTROLLERAXISMOTION and e.axis in (pygame.CONTROLLER_AXIS_LEFTX, pygame.CONTROLLER_AXIS_LEFTY):
+            v = e.value / 32767
+            key = e.axis
+            if abs(v) < 0.35:
+                self.axis_state[key] = False
+            elif abs(v) > 0.7 and not self.axis_state.get(key):
+                self.axis_state[key] = True
+                if key == pygame.CONTROLLER_AXIS_LEFTX:
+                    self.nav("right" if v > 0 else "left")
+                else:
+                    self.nav("down" if v > 0 else "up")
+        # ---- joystick generik (bila bukan game controller yang dikenal) ----
+        elif e.type == pygame.JOYDEVICEADDED:
+            j = pygame.joystick.Joystick(e.device_index)
+            self.joys[j.get_instance_id()] = j
+        elif e.type == pygame.JOYBUTTONDOWN and e.instance_id not in self.ctrl_joy_ids:
+            self.nav({0: "ok", 1: "back", 4: "l1", 5: "r1"}.get(e.button, ""))
+        elif e.type == pygame.JOYHATMOTION and e.instance_id not in self.ctrl_joy_ids:
+            x, y = e.value
+            if x:
+                self.nav("right" if x > 0 else "left")
+            elif y:
+                self.nav("up" if y > 0 else "down")
+        # ---- mouse ----
+        elif e.type == pygame.MOUSEWHEEL:
+            if ov and ov["type"] == "grid":
+                self.nav("down" if e.y < 0 else "up")
+            elif ov:
+                self.nav("down" if e.y < 0 else "up")
+            else:
+                self.nav("right" if (e.y < 0 or e.x > 0) else "left")
+        elif e.type == pygame.MOUSEMOTION:
+            self.hover(e.pos)
+        elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 1:
+            self.click(e.pos)
+        elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 3:
+            self.nav("back")
+        return True
+
+    def hover(self, pos):
+        ov = self.overlay
+        over = False
+        if ov:
+            for i, r in ov.get("rects", []):
+                if r.collidepoint(pos):
+                    over = True
+                    if ov.get("i") != i and ov["type"] == "menu":
+                        ov["i"] = i
+                    break
+        else:
+            for kind, i, r in getattr(self, "hit", []):
+                if r.collidepoint(pos):
+                    over = True
+                    if kind == "action" and (self.zone != "actions" or self.action_index != i):
+                        self.zone, self.action_index = "actions", i
+                    elif kind == "top" and (self.zone != "top" or self.top_index != i):
+                        self.zone, self.top_index = "top", i
+                    break
+            else:
+                if self.zone in ("top", "actions"):
+                    self.zone = "row"
+        want = "hand" if over else "arrow"
+        if getattr(self, "_cursor", None) != want:
+            self._cursor = want
+            try:
+                pygame.mouse.set_cursor(pygame.SYSTEM_CURSOR_HAND if over else pygame.SYSTEM_CURSOR_ARROW)
+            except Exception:
+                pass
+
+    def click(self, pos):
+        ov = self.overlay
+        if ov:
+            for i, r in ov.get("rects", []):
+                if r.collidepoint(pos):
+                    if ov["type"] == "menu":
+                        ov["i"] = i
+                    else:
+                        ov["i"] = i
+                    self.nav_overlay("ok")
+                    return
+            if not ov.get("panel") or not ov["panel"].collidepoint(pos):
+                self.close_overlay()
+            return
+        for kind, i, r in getattr(self, "hit", []):
+            if r.collidepoint(pos):
+                if kind == "top":
+                    self.zone = "row"                 # setelah klik, fokus kembali ke deretan game
+                    if i < len(self.TABS):
+                        self.switch_tab(i)
+                    else:
+                        self.open_menu(self.TOP_ICONS[i - len(self.TABS)])
+                elif kind == "tile":
+                    # klik cover hanya MEMILIH game; game dibuka lewat tombol Mainkan
+                    if i >= len(self.games):          # tile Pustaka Game
+                        self.zone, self.index = "row", i
+                        self.open_menu("library")
+                    elif i == self.index:             # klik lagi -> sorot tombol Mainkan
+                        self.zone, self.action_index = "actions", 0
+                        self.sounds.play("move")
+                    else:
+                        self.zone, self.index = "row", i
+                        self.sounds.play("move")
+                elif kind == "action":
+                    self.zone, self.action_index = "actions", i
+                    self.nav("ok")
+                return
+
+    # ---------------------------------------------------------------- render
+    def draw_background(self, g):
+        gid = g["id"] if g else None
+        if gid and self.bg_for != gid:
+            self.bg_prev = self.bg_cur
+            self.bg_cur = self.bg_img(g)
+            self.bg_for = gid
+            self.bg_fade = 0.0
+        self.screen.fill(BG_DARK)
+        self.bg_fade = min(1.0, self.bg_fade + 0.07)
+        dx = int(math.sin((time.time() - self.t0) * 0.08) * 12 * self.s)
+        if self.bg_prev is not None and self.bg_fade < 1:
+            self.screen.blit(self.bg_prev, (dx, 0))
+        if self.bg_cur is not None:
+            self.bg_cur.set_alpha(int(255 * self.bg_fade))
+            self.screen.blit(self.bg_cur, (dx, 0))
+        self.screen.blit(self.vignette, (0, 0))
+
+    def focus_ring(self, rect, radius, width=3):
+        pygame.draw.rect(self.screen, WHITE, rect, width=max(2, int(width * self.s)), border_radius=radius)
+
+    def draw_topbar(self):
+        s = self.s
+        x, y = self.left, int(40 * s)
+        for i, name in enumerate(self.TABS):
+            active = i == self.tab
+            t = self.text("tab" if active else "tab_dim", _(name), WHITE if active else DIM)
+            r = pygame.Rect(x, y, t.get_width(), t.get_height())
+            if self.zone == "top" and self.top_index == i and not self.overlay:
+                self.focus_ring(r.inflate(int(30 * s), int(12 * s)), int(12 * s))
+            self.screen.blit(t, r)
+            self.hit.append(("top", i, r.inflate(int(20 * s), int(10 * s))))
+            x += t.get_width() + int(46 * s)
+        # kanan: cari, pengaturan, daya, profil, jam (semua berfungsi)
+        clock = self.text("clock", datetime.now().strftime("%H:%M"))
+        cx = self.W - int(80 * s) - clock.get_width()
+        cy = y + clock.get_height() // 2
+        self.screen.blit(clock, (cx, y))
+        size = int(38 * s)
+        slots = []
+        px = cx - int(88 * s)
+        nt = len(self.TABS)
+        for k in reversed(range(len(self.TOP_ICONS))):
+            slots.append((nt + k, px))
+            px -= int(86 * s)
+        for idx, center_x in slots:
+            r = pygame.Rect(0, 0, int(64 * s), int(64 * s))
+            r.center = (center_x, cy)
+            focused = self.zone == "top" and self.top_index == idx and not self.overlay
+            if focused:
+                pygame.draw.circle(self.screen, WHITE, r.center, r.w // 2)
+            col = (20, 22, 30) if focused else WHITE
+            name = self.TOP_ICONS[idx - nt]
+            if name == "profile":
+                av = self.avatar_img(r.w - int(8 * s))
+                self.screen.blit(av, av.get_rect(center=r.center))
+                pygame.draw.circle(self.screen, (40, 200, 90), (r.right - int(12 * s), r.bottom - int(12 * s)), int(7 * s))
+                pygame.draw.circle(self.screen, BG_DARK, (r.right - int(12 * s), r.bottom - int(12 * s)), int(7 * s), max(1, int(2 * s)))
+            else:
+                ic = icon({"search": "search", "settings": "gear", "power": "power"}[name], size, col)
+                self.screen.blit(ic, ic.get_rect(center=r.center))
+            self.hit.append(("top", idx, r))
+        # indikator unduh artwork
+        if self.fetcher.busy:
+            ang = (time.time() * 360) % 360
+            c = (px + int(40 * s), cy)
+            rr = int(13 * s)
+            pygame.draw.arc(self.screen, SOFT, (c[0] - rr, c[1] - rr, rr * 2, rr * 2), math.radians(ang), math.radians(ang + 270), max(2, int(3 * s)))
+            done = self.fetcher.total - self.fetcher.busy
+            t = self.text("small", _("Artwork {}/{}").format(done, self.fetcher.total), DIM)
+            self.screen.blit(t, (c[0] - rr - int(14 * s) - t.get_width(), cy - t.get_height() // 2))
+
+    def badge(self, label):
+        t = self.f["badge"].render(label, True, (15, 15, 20))
+        pad = int(10 * self.s)
+        b = pygame.Surface((t.get_width() + pad * 2, t.get_height() + int(6 * self.s)), pygame.SRCALPHA)
+        pygame.draw.rect(b, WHITE, b.get_rect(), border_radius=int(4 * self.s))
+        b.blit(t, (pad, int(3 * self.s)))
+        return b
+
+    def library_tile(self, px, focused):
+        key = ("libtile", "lib", px, focused)
+        if key not in self.cache:
+            surf = pygame.Surface((px, px), pygame.SRCALPHA)
+            pygame.draw.rect(surf, (36, 38, 48, 240), surf.get_rect(), border_radius=int(px * 0.12))
+            ic = icon("library", int(px * 0.5))
+            surf.blit(ic, ic.get_rect(center=(px // 2, px // 2)))
+            self.cache[key] = surf
+        return self.cache[key]
+
+    def draw_row(self):
+        s = self.s
+        step = self.tile + self.gap
+        big = self.tile_sel - self.tile
+        anchor = self.left + int(70 * s)
+        self.scroll = lerp(self.scroll, self.index * step, 0.22)
+        x0 = anchor - self.scroll
+        sel_rect = None
+        n = len(self.games)
+        for i in range(n + 1):
+            cur = self.scales.get(i, 1.0)
+            cur = lerp(cur, self.tile_sel / self.tile if i == self.index else 1.0, 0.28)
+            self.scales[i] = cur
+            x = x0 + i * step + (big if i > self.index else 0)
+            px = int(self.tile * cur)
+            if x > self.W + 50 or x + px < -60:
+                continue
+            r = pygame.Rect(int(x), self.row_y, px, px)
+            img = self.library_tile(px, i == self.index) if i == n else self.tile_img(self.games[i], px)
+            self.screen.blit(img, r)
+            if i < n and self.games[i]["id"] in self.cfg.get("favorites", []):
+                st = icon("star", int(22 * s), (255, 210, 80))
+                bg = pygame.Rect(0, 0, int(30 * s), int(30 * s))
+                bg.topleft = (r.x + int(6 * s), r.y + int(6 * s))
+                pygame.draw.circle(self.screen, (10, 12, 18), bg.center, bg.w // 2)
+                self.screen.blit(st, st.get_rect(center=bg.center))
+            if i < n and self.games[i]["id"] in self.tracker.running:
+                dot = (r.right - int(14 * s), r.top + int(14 * s))
+                pygame.draw.circle(self.screen, BG_DARK, dot, int(10 * s))
+                pygame.draw.circle(self.screen, (40, 210, 100), dot, int(7 * s))
+            if i == self.index:
+                sel_rect = r
+                if self.zone == "row" and not self.overlay:
+                    self.focus_ring(r.inflate(int(10 * s), int(10 * s)), int(px * 0.15), 4)
+            self.hit.append(("tile", i, r))
+        if sel_rect:
+            ly = self.row_y + self.tile + int(16 * s)
+            lx = sel_rect.right + int(20 * s)
+            if self.index == n:
+                self.shadow_text("sel", _("Pustaka Game"), (lx, ly), off=2)
+            else:
+                g = self.sel
+                b = self.badge("STEAM" if g["source"] == "Steam" else "PC")
+                t = self.text("sel", g["display"])
+                self.screen.blit(b, (lx, ly + (t.get_height() - b.get_height()) // 2))
+                tx = lx + b.get_width() + int(14 * s)
+                self.shadow_text("sel", g["display"], (tx, ly), off=2)
+
+    def pill(self, label, ic):
+        s = self.s
+        t = self.text("pill", label)
+        h = int(54 * s)
+        w = t.get_width() + int(78 * s)
+        p = pygame.Surface((w, h), pygame.SRCALPHA)
+        pygame.draw.rect(p, (10, 12, 18, 220) if ic != "running" else (22, 120, 64, 235), p.get_rect(), border_radius=int(12 * s))
+        i = icon(ic if ic != "running" else "play", int(26 * s))
+        p.blit(i, (int(20 * s), (h - i.get_height()) // 2))
+        p.blit(t, (int(56 * s), (h - t.get_height()) // 2))
+        return p
+
+    def round_button(self, rect, focused, label=None, ic=None):
+        s = self.s
+        b = pygame.Surface(rect.size, pygame.SRCALPHA)
+        r = rect.h // 2
+        if focused:
+            pygame.draw.rect(b, (255, 255, 255, 255), b.get_rect(), border_radius=r)
+            col = (18, 18, 24)
+        else:
+            pygame.draw.rect(b, (110, 116, 132, 120), b.get_rect(), border_radius=r)
+            col = WHITE
+        if label:
+            t = self.text("btn", label, col)
+            b.blit(t, t.get_rect(center=(rect.w // 2, rect.h // 2)))
+        if ic:
+            i = icon(ic, int(38 * s), col)
+            b.blit(i, i.get_rect(center=(rect.w // 2, rect.h // 2)))
+        self.screen.blit(b, rect)
+        if focused:
+            self.focus_ring(rect.inflate(int(12 * s), int(12 * s)), r + int(6 * s), 2)
+
+    def draw_hero(self):
+        s = self.s
+        g = self.sel
+        x = self.left + int(30 * s)
+        base = int(self.H * 0.64)
+        logo = self.logo_img(g, int(600 * s), int(220 * s))
+        if logo:
+            sh = logo.copy()
+            sh.fill((0, 0, 0, 120), special_flags=pygame.BLEND_RGBA_MULT)
+            self.screen.blit(sh, (x + 4, base - logo.get_height() + 4))
+            self.screen.blit(logo, (x, base - logo.get_height()))
+        else:
+            clean = re.sub(r"[®™©]", "", g["display"]).strip()
+            parts = re.split(r"\s*[:\-–—]\s+", clean, maxsplit=1)
+            main = parts[0].upper()
+            second = parts[1].upper() if len(parts) > 1 else ""
+            lines = Launcher.wrap(main, self.f["title"], int(self.W * 0.5))[:2]
+            lh = self.f["title"].get_linesize()
+            sub_h = self.f["subtitle"].get_linesize() if second else 0
+            y = base - len(lines) * lh - sub_h
+            for ln in lines:
+                self.shadow_text("title", ln, (x, y), off=4)
+                y += lh
+            if second:
+                self.shadow_text("subtitle", second, (x + int(4 * s), y - int(4 * s)), SOFT, 140, 3)
+        sub_parts = [p for p in (g.get("genre"), g.get("developer")) if p]
+        sub = "  ·  ".join(sub_parts) if sub_parts else (_("Lanjutkan petualanganmu") if g["last"] else _("Siap dimainkan"))
+        self.shadow_text("sub", sub, (x, base + int(36 * s)), SOFT, 110, 2)
+        y = base + int(110 * s)
+        bh = int(72 * s)
+        play = pygame.Rect(x, y, int(340 * s), bh)
+        more = pygame.Rect(play.right + int(20 * s), y, bh, bh)
+        in_actions = self.zone == "actions" and not self.overlay
+        is_running = g["id"] in self.tracker.running
+        self.round_button(play, in_actions and self.action_index == 0, label=_("Kembali ke game") if is_running else _("Mainkan"))
+        self.round_button(more, in_actions and self.action_index == 1, ic="dots")
+        self.hit += [("action", 0, play), ("action", 1, more)]
+        # pil info kanan
+        pills = [(human_time(g["playtime"]), "clock")] if g["playtime"] else [(_("Belum dimainkan"), "clock")]
+        size = human_size(g.get("size"))
+        if size:
+            pills.insert(0, (size, "disk"))
+        if is_running:
+            pills = [p for p in pills if p[0] != _("Belum dimainkan")]
+            pills.insert(0, (_("Sedang berjalan"), "running"))
+        px = self.W - int(150 * s)
+        for label, ic in reversed(pills):
+            p = self.pill(label, ic)
+            px -= p.get_width()
+            self.screen.blit(p, (px, y + (bh - p.get_height()) // 2))
+            px -= int(24 * s)
+
+    def draw_cards(self):
+        s = self.s
+        g = self.sel
+        y = self.H - int(150 * s)
+        cw, ch = int(520 * s), int(260 * s)
+        x = self.left + int(30 * s)
+        cards = [
+            ("clock", _("Aktivitas"), [(_("Terakhir dimainkan"), human_ago(g["last"])), (_("Waktu bermain"), human_time(g["playtime"]))]),
+            ("folder", _("Lokasi"), [(g["source"] if g["source"] == "Steam" else _("Folder lokal"), str(g["install"] or Path(g["launch"]).parent))]),
+        ]
+        shots = shots_for(self.cfg, g["display"])
+        cards.append(("image", _("Tangkapan layar"),
+                      [(_("{} gambar").format(len(shots)) if shots else _("Belum ada"),
+                        "" if shots else _("Tekan Share/Create saat bermain"))]))
+        for ic, head, rows in cards:
+            if x > self.W:
+                break
+            card = pygame.Surface((cw, ch), pygame.SRCALPHA)
+            pygame.draw.rect(card, (*PANEL, 238), card.get_rect(), border_radius=int(14 * s))
+            card.blit(icon(ic, int(26 * s), SOFT), (int(24 * s), int(22 * s)))
+            card.blit(self.text("card_h", head, SOFT), (int(62 * s), int(20 * s)))
+            cx = int(62 * s)
+            for label, val in rows[:2]:
+                t = self.fit(self.text("card", val), int(cw * 0.42) if len(rows) > 1 else cw - cx - int(24 * s))
+                l = self.text("small", label, DIM)
+                if len(rows) == 1:
+                    card.blit(l, (int(24 * s), int(62 * s)))
+                    card.blit(self.fit(self.text("card", val), cw - int(48 * s)), (int(24 * s), int(88 * s)))
+                else:
+                    card.blit(l, (int(24 * s) + (cx - int(62 * s)), int(62 * s)))
+                    card.blit(t, (int(24 * s) + (cx - int(62 * s)), int(88 * s)))
+                    cx += int(240 * s)
+            if head == _("Tangkapan layar") and shots:
+                th = self.shot_thumb(shots[0], int(cw * 0.42), int(ch * 0.42))
+                if th:
+                    card.blit(th, (cw - th.get_width() - int(22 * s), int(20 * s)))
+            self.screen.blit(card, (x, y))
+            x += cw + int(28 * s)
+
+    def shot_thumb(self, path, w, h):
+        key = ("shot", str(path), w, h)
+        if key not in self.cache:
+            try:
+                img = pygame.image.load(str(path)).convert()
+                self.cache[key] = self.rounded(self.fill_crop(img, (w, h)), int(8 * self.s))
+            except Exception:
+                self.cache[key] = None
+        return self.cache[key]
+
+    def draw_toast(self):
+        if self.toast and time.time() - self.toast[1] < 3.2:
+            s = self.s
+            t = self.text("toast", self.toast[0])
+            box = pygame.Rect(0, 0, t.get_width() + int(56 * s), t.get_height() + int(30 * s))
+            box.midtop = (self.W // 2, int(112 * s))
+            surf = pygame.Surface(box.size, pygame.SRCALPHA)
+            pygame.draw.rect(surf, (*PANEL, 240), surf.get_rect(), border_radius=int(14 * s))
+            pygame.draw.rect(surf, (255, 255, 255, 30), surf.get_rect(), width=1, border_radius=int(14 * s))
+            surf.blit(t, (int(28 * s), int(15 * s)))
+            self.screen.blit(surf, box)
+
+    # ---------- overlay ----------
+    def dim(self, a=170):
+        d = pygame.Surface((self.W, self.H), pygame.SRCALPHA)
+        d.fill((0, 0, 0, a))
+        self.screen.blit(d, (0, 0))
+
+    def draw_menu(self, ov):
+        s = self.s
+        self.dim(150)
+        w = int(720 * s)
+        row_h = int(76 * s)
+        head_h = int(110 * s)
+        items = ov["items"]
+        max_h = self.H - int(220 * s)
+        fit = max(1, min(len(items), (max_h - head_h - int(30 * s)) // row_h))
+        start = ov.get("start", 0)
+        if ov["i"] < start:
+            start = ov["i"]
+        elif ov["i"] >= start + fit:
+            start = ov["i"] - fit + 1
+        start = max(0, min(start, len(items) - fit))
+        ov["start"] = start
+        h = head_h + row_h * fit + int(30 * s)
+        panel = pygame.Rect(self.W - w - int(60 * s), int(120 * s), w, h)
+        ov["panel"] = panel
+        surf = pygame.Surface(panel.size, pygame.SRCALPHA)
+        pygame.draw.rect(surf, (*PANEL, 248), surf.get_rect(), border_radius=int(20 * s))
+        pygame.draw.rect(surf, (255, 255, 255, 26), surf.get_rect(), width=1, border_radius=int(20 * s))
+        if ov["icon"] == "avatar":
+            surf.blit(self.avatar_img(int(48 * s)), (int(26 * s), int(28 * s)))
+        else:
+            surf.blit(icon(ov["icon"], int(36 * s), SOFT), (int(32 * s), int(36 * s)))
+        surf.blit(self.fit(self.text("menu_h", ov["title"]), w - int(160 * s)), (int(84 * s), int(30 * s)))
+        if len(items) > fit:
+            pos = self.text("small", f"{ov['i'] + 1}/{len(items)}", DIM)
+            surf.blit(pos, (w - pos.get_width() - int(30 * s), int(42 * s)))
+        pygame.draw.line(surf, (255, 255, 255, 30), (int(28 * s), head_h - int(12 * s)), (w - int(28 * s), head_h - int(12 * s)))
+        if ov.get("note"):
+            surf.blit(self.fit(self.text("small", ov["note"], (255, 190, 120)), w - int(120 * s)), (int(84 * s), int(74 * s)))
+        ov["rects"] = []
+        y = head_h
+        for i in range(start, start + fit):
+            ic, label, value, action = items[i]
+            r = pygame.Rect(int(16 * s), y, w - int(32 * s), row_h - int(6 * s))
+            focused = i == ov["i"]
+            if focused:
+                pygame.draw.rect(surf, (255, 255, 255, 255), r, border_radius=int(12 * s))
+            col = (18, 18, 24) if focused else (WHITE if action else SOFT)
+            surf.blit(icon(ic, int(30 * s), col), (r.x + int(20 * s), r.centery - int(15 * s)))
+            vt = None
+            if value:
+                vt = self.fit(self.text("menu_v", value(), (70, 72, 84) if focused else DIM), int(w * 0.36))
+                surf.blit(vt, (r.right - vt.get_width() - int(24 * s), r.centery - vt.get_height() // 2))
+            max_l = r.w - int(94 * s) - (vt.get_width() + int(30 * s) if vt else 0)
+            lt = self.fit(self.text("menu", label, col), max_l)
+            surf.blit(lt, (r.x + int(70 * s), r.centery - lt.get_height() // 2))
+            ov["rects"].append((i, r.move(panel.x, panel.y)))
+            y += row_h
+        # panah scroll
+        if start > 0:
+            pygame.draw.polygon(surf, DIM, [(w // 2 - int(10 * s), head_h - int(2 * s)), (w // 2 + int(10 * s), head_h - int(2 * s)), (w // 2, head_h - int(12 * s))])
+        if start + fit < len(items):
+            by = h - int(18 * s)
+            pygame.draw.polygon(surf, DIM, [(w // 2 - int(10 * s), by), (w // 2 + int(10 * s), by), (w // 2, by + int(10 * s))])
+        self.screen.blit(surf, panel)
+        self.draw_hints([("Enter / A", _("Pilih")), ("Esc / B", _("Kembali"))], right=panel.right - int(10 * s), y=panel.bottom + int(18 * s))
+
+    def draw_input(self, ov):
+        s = self.s
+        self.dim(200)
+        w, h = int(980 * s), int(360 * s)
+        panel = pygame.Rect((self.W - w) // 2, (self.H - h) // 2, w, h)
+        ov["panel"] = panel
+        surf = pygame.Surface(panel.size, pygame.SRCALPHA)
+        pygame.draw.rect(surf, (*PANEL, 250), surf.get_rect(), border_radius=int(20 * s))
+        pygame.draw.rect(surf, (255, 255, 255, 26), surf.get_rect(), width=1, border_radius=int(20 * s))
+        surf.blit(icon(ov["icon"], int(36 * s), SOFT), (int(36 * s), int(38 * s)))
+        surf.blit(self.text("menu_h", ov["title"]), (int(88 * s), int(32 * s)))
+        is_name = ov.get("kind") == "name"
+        if not is_name:
+            surf.blit(self.text("small", _("Gratis: steamgriddb.com → Preferences → API → Generate API Key"), DIM), (int(88 * s), int(84 * s)))
+        field = pygame.Rect(int(36 * s), int(140 * s), w - int(72 * s), int(84 * s))
+        pygame.draw.rect(surf, (34, 38, 52), field, border_radius=int(14 * s))
+        pygame.draw.rect(surf, WHITE, field, width=max(2, int(2 * s)), border_radius=int(14 * s))
+        v = ov["value"]
+        shown = v if (is_name or len(v) <= 12) else v[:6] + "•" * min(20, len(v) - 10) + v[-4:]
+        caret = "|" if int(time.time() * 2) % 2 == 0 else ""
+        if v:
+            t = self.fit(self.text("search", shown + caret), field.w - int(48 * s))
+        else:
+            t = self.text("search", ov.get("placeholder") or _("Tempel API key di sini…"), DIM)
+        surf.blit(t, (field.x + int(24 * s), field.centery - t.get_height() // 2))
+        hint = self.text("small", ov.get("keys") or _("Ctrl+V tempel    Enter simpan    Delete hapus    Esc batal"), DIM)
+        surf.blit(hint, (int(36 * s), h - int(70 * s)))
+        self.screen.blit(surf, panel)
+
+    def grid_cols(self):
+        return max(3, int((self.W - int(240 * self.s)) / (int(200 * self.s) + int(28 * self.s))))
+
+    def draw_grid(self, ov):
+        s = self.s
+        self.dim(252)
+        games = self.grid_games()
+        x0 = int(120 * s)
+        y = int(60 * s)
+        title = _("Cari") if ov["mode"] == "search" else _("Pustaka Game")
+        self.screen.blit(icon("search" if ov["mode"] == "search" else "library", int(40 * s)), (x0, y + int(6 * s)))
+        self.screen.blit(self.text("tab", title), (x0 + int(60 * s), y))
+        self.screen.blit(self.text("small", _("{} game").format(len(games)), DIM), (x0 + int(60 * s), y + int(56 * s)))
+        top = y + int(110 * s)
+        if ov["mode"] == "search":
+            field = pygame.Rect(x0, top, self.W - x0 * 2, int(84 * s))
+            pygame.draw.rect(self.screen, (34, 38, 52), field, border_radius=int(16 * s))
+            pygame.draw.rect(self.screen, WHITE, field, width=max(2, int(2 * s)), border_radius=int(16 * s))
+            q = ov["query"]
+            caret = "|" if int(time.time() * 2) % 2 == 0 else " "
+            t = self.text("search", (q + caret) if q else caret, WHITE)
+            if not q:
+                ph = self.text("search", _("Ketik nama game…"), DIM)
+                self.screen.blit(ph, (field.x + int(36 * s), field.centery - ph.get_height() // 2))
+            self.screen.blit(t, (field.x + int(36 * s) + (0 if q else -int(8 * s)), field.centery - t.get_height() // 2))
+            top = field.bottom + int(40 * s)
+        cols = self.grid_cols()
+        cw = int(200 * s)
+        chh = int(300 * s)
+        gap = int(28 * s)
+        row_h = chh + int(70 * s)
+        sel_row = ov["i"] // cols
+        vis_rows = max(1, (self.H - top - int(80 * s)) // row_h)
+        target = max(0, sel_row - vis_rows + 1) * row_h
+        ov["scroll"] = lerp(ov.get("scroll", 0.0), target, 0.25)
+        ov["rects"] = []
+        clip = pygame.Rect(0, top - int(16 * s), self.W, self.H - top)
+        self.screen.set_clip(clip)
+        for i, g in enumerate(games):
+            r_, c_ = divmod(i, cols)
+            rect = pygame.Rect(x0 + c_ * (cw + gap), top + r_ * row_h - int(ov["scroll"]), cw, chh)
+            if rect.bottom < clip.top or rect.top > self.H:
+                continue
+            self.screen.blit(self.cover_img(g, cw, chh), rect)
+            if g["hidden"]:
+                self.screen.blit(icon("eye_off", int(28 * s)), (rect.right - int(40 * s), rect.y + int(10 * s)))
+            if i == ov["i"]:
+                self.focus_ring(rect.inflate(int(12 * s), int(12 * s)), int(14 * s), 4)
+            name = self.fit(self.text("grid", g["display"], WHITE if i == ov["i"] else SOFT), cw)
+            self.screen.blit(name, (rect.x, rect.bottom + int(12 * s)))
+            ov["rects"].append((i, rect))
+        self.screen.set_clip(None)
+        if not games:
+            t = self.text("menu", _("Tidak ada game yang cocok"), DIM)
+            self.screen.blit(t, (x0, top + int(20 * s)))
+        self.draw_hints([("Enter / A", _("Pilih")), ("Esc / B", _("Kembali"))])
+
+    def draw_hints(self, hints, right=None, y=None):
+        s = self.s
+        x = right if right is not None else self.W - int(80 * s)
+        y = y if y is not None else self.H - int(64 * s)
+        for k, v in reversed(hints):
+            vt = self.text("small", v, DIM)
+            kt = self.text("small", k, WHITE)
+            x -= vt.get_width()
+            self.screen.blit(vt, (x, y))
+            x -= kt.get_width() + int(10 * s)
+            self.screen.blit(kt, (x, y))
+            x -= int(36 * s)
+
+    @staticmethod
+    def wrap(text, f, width):
+        lines, cur = [], ""
+        for w in str(text).split():
+            test = (cur + " " + w).strip()
+            if f.size(test)[0] <= width or not cur:
+                cur = test
+            else:
+                lines.append(cur)
+                cur = w
+        if cur:
+            lines.append(cur)
+        return lines
+
+    def draw(self):
+        self.hit = []
+        g = self.sel if self.index < len(self.games) else None
+        if g is None and self.games:
+            g = self.games[-1]
+        self.draw_background(g)
+        self.draw_topbar()
+        if not self.games:
+            if self.all_games:
+                t = self.text("menu", _("Belum ada game di koleksi ini"), SOFT)
+                tip = {"Favorit": "Tandai favorit lewat tombol ··· pada game",
+                       "Dimainkan": "Game yang dimainkan 3 minggu terakhir muncul di sini",
+                       "Tamat": "Tandai status Tamat lewat tombol ··· pada game"}.get(self.TABS[self.tab], "")
+                t2 = self.text("small", _(tip), DIM)
+                self.screen.blit(t, t.get_rect(center=(self.W // 2, self.H // 2)))
+                self.screen.blit(t2, t2.get_rect(center=(self.W // 2, self.H // 2 + int(50 * self.s))))
+            else:
+                t = self.text("menu", _("Belum ada game. Atur folder game di Pengaturan → Edit config.json, lalu F5."), SOFT)
+                self.screen.blit(t, t.get_rect(center=(self.W // 2, self.H // 2)))
+        else:
+            self.draw_row()
+            if self.index < len(self.games):
+                self.draw_hero()
+                self.draw_cards()
+        if self.overlay:
+            {"menu": self.draw_menu, "grid": self.draw_grid, "input": self.draw_input}[self.overlay["type"]](self.overlay)
+        if time.time() - self.t0 < 7 and not self.overlay:
+            a = int(255 * min(1, (7 - (time.time() - self.t0)) / 1.5))
+            t = self.text("small", _("← → pilih    ↑ ↓ pindah area    Enter mainkan    Ctrl+F cari    Esc menu"), DIM)
+            t.set_alpha(a)
+            self.screen.blit(t, t.get_rect(topright=(self.W - int(80 * self.s), self.row_y + self.tile + int(20 * self.s))))
+        self.draw_toast()
+
+    def run(self):
+        self.running = True
+        while self.running:
+            for e in pygame.event.get():
+                if not self.handle(e):
+                    self.running = False
+            try:
+                while True:
+                    self.refresh_game(self.fetcher.done.get_nowait())
+            except queue.Empty:
+                pass
+            try:
+                while True:
+                    gid = self.tracker.stopped.get_nowait()
+                    self.apply_tab(keep=self.sel["id"] if self.sel else None)
+                    if self.cfg.get("console_mode") and not self.focused:
+                        self.summon()
+            except queue.Empty:
+                pass
+            if pygame.display.get_active() or self.focused:
+                self.draw()
+                pygame.display.flip()
+                self.clock.tick(60)
+            else:
+                self.clock.tick(15)   # sedang main game: launcher hemat CPU, tetap dengar tombol panggil
+        pygame.quit()
+
+
+def cli_fetch():
+    """python ps_launcher.py --fetch-art : unduh artwork tanpa membuka UI."""
+    cfg = load_config()
+    games, _ = scan_all(cfg)
+    f = ArtFetcher(cfg)
+    f.submit(games, force="--force" in sys.argv)
+    while f.busy:
+        time.sleep(0.5)
+    for g in scan_all(cfg)[0]:
+        print(f"[{g['source']:6}] {g['display']:<40} appid={g.get('appid')}  cover={'v' if g['cover'] else '-'} "
+              f"hero={'v' if g['hero'] else '-'} logo={'v' if g['logo'] else '-'}  {g.get('genre') or ''} / {g.get('developer') or ''}")
+
+
+if __name__ == "__main__":
+    if "--scan" in sys.argv:
+        for g in scan_all(load_config())[0]:
+            print(f"[{g['source']:6}] {g['display']}  ->  {g['launch']}")
+        sys.exit(0)
+    if "--fetch-art" in sys.argv:
+        cli_fetch()
+        sys.exit(0)
+    try:
+        Launcher(load_config()).run()
+    except Exception:
+        import traceback
+        with open(LOG_PATH, "a", encoding="utf-8") as fh:
+            traceback.print_exc(file=fh)
+        raise

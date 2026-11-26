@@ -1,0 +1,13 @@
+# Data pribadi & rahasia (JANGAN di-commit)
+config.json
+recent.json
+avatar.*
+launcher_log.txt
+
+# Cache otomatis (artwork, daftar game Steam, metadata)
+cache/
+
+# Python
+__pycache__/
+*.pyc
+*.tmp
