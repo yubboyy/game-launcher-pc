@@ -2031,6 +2031,11 @@ class Launcher:
         ov = self.overlay
         if ov:
             return self.nav_overlay(d)
+        if self.zone == "mouse":
+            self.zone = "row"
+            self.hover_tile = None
+            if d in ("left", "right", "up", "down"):
+                return                       # tekan pertama hanya memunculkan fokus kembali
         if d == "back":
             if self.zone != "row":
                 self.zone = "row"
@@ -2304,6 +2309,7 @@ class Launcher:
                         ov["i"] = i
                     break
         else:
+            self.hover_tile = None
             for kind, i, r in getattr(self, "hit", []):
                 if r.collidepoint(pos):
                     over = True
@@ -2311,10 +2317,11 @@ class Launcher:
                         self.zone, self.action_index = "actions", i
                     elif kind == "top" and (self.zone != "top" or self.top_index != i):
                         self.zone, self.top_index = "top", i
+                    elif kind == "tile":
+                        self.zone, self.hover_tile = "mouse", i
                     break
             else:
-                if self.zone in ("top", "actions"):
-                    self.zone = "row"
+                self.zone = "mouse"          # kursor di latar: tidak ada yang tersorot
         want = "hand" if over else "arrow"
         if getattr(self, "_cursor", None) != want:
             self._cursor = want
@@ -2516,8 +2523,10 @@ class Launcher:
                 pygame.draw.circle(self.screen, (40, 210, 100), dot, int(7 * s))
             if i == self.index:
                 sel_rect = r
-                if self.zone == "row" and not self.overlay:
-                    self.focus_ring(r.inflate(int(10 * s), int(10 * s)), int(px * 0.15), 4)
+            ring = (self.zone == "row" and i == self.index) or \
+                   (self.zone == "mouse" and i == getattr(self, "hover_tile", None))
+            if ring and not self.overlay:
+                self.focus_ring(r.inflate(int(10 * s), int(10 * s)), int(px * 0.15), 4 if i == self.index else 3)
             self.hit.append(("tile", i, r))
         if sel_rect:
             ly = self.row_y + self.tile + int(16 * s)

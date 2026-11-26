@@ -11,3 +11,6 @@ cache/
 __pycache__/
 *.pyc
 *.tmp
+
+# salinan ikon untuk memaksa Windows memuat ulang cache ikon
+gamepad_v*.ico
