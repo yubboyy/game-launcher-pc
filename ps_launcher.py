@@ -1323,9 +1323,9 @@ class Launcher:
         flags, size = (pygame.FULLSCREEN, (0, 0)) if self.cfg.get("fullscreen", True) else (0, (1600, 900))
         self.screen = None
         try:   # vsync = animasi mulus tanpa patah/sobek (butuh SCALED); dicek, jika aneh kembali ke mode biasa
-            scr = pygame.display.set_mode(size, flags | pygame.SCALED, vsync=1)
-            want = pygame.display.get_desktop_sizes()[0] if flags else size
-            if scr.get_size() == tuple(want):
+            want = tuple(pygame.display.get_desktop_sizes()[0]) if flags else size
+            scr = pygame.display.set_mode(want, flags | pygame.SCALED, vsync=1)
+            if scr.get_size() == want:
                 self.screen, self.fps_cap = scr, 240
         except Exception as e:
             print("vsync:", e)
