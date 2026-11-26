@@ -1274,7 +1274,7 @@ def strip_logo_bg(surf):
 
 
 class Launcher:
-    TABS = ["Semua", "Favorit", "Dimainkan", "Tamat", "Steam", "Folder"]
+    TABS = ["Semua", "Favorit", "Steam", "Folder"]
     TOP_ICONS = ["search", "settings", "power", "profile"]
     TAB_LABELS = {"Folder": "PC"}   # nama tampilan tab (nama internal tetap)
 
