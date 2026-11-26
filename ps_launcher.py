@@ -1412,20 +1412,20 @@ def icon(name, size, color=(255, 255, 255)):
         line((8, 10.5), (8, 14.5), 1.8)
         pygame.draw.circle(s, (0, 0, 0, 0), P(16, 11), int(1.2 * u))
         pygame.draw.circle(s, (0, 0, 0, 0), P(18, 13.5), int(1.2 * u))
-    elif name == "padps":                     # siluet controller ala DualSense (tampak depan)
-        pygame.draw.rect(s, c, (*P(1.2, 5.2), int(21.6 * u), int(9.6 * u)), border_radius=int(4.8 * u))
-        pygame.draw.rect(s, c, (*P(1.2, 9.0), int(7.4 * u), int(12.4 * u)), border_radius=int(3.7 * u))
-        pygame.draw.rect(s, c, (*P(15.4, 9.0), int(7.4 * u), int(12.4 * u)), border_radius=int(3.7 * u))
-        pygame.draw.rect(s, clear, (*P(9.4, 6.4), int(5.2 * u), int(3.0 * u)), border_radius=int(1.1 * u))   # touchpad
+    elif name == "padps":                     # siluet DualSense: badan melebar, gagang miring ke luar-bawah
+        pygame.draw.rect(s, c, (*P(2.4, 5.2), int(19.2 * u), int(8.6 * u)), border_radius=int(4.3 * u))
+        line((6.4, 10.2), (4.3, 18.6), 5.6)
+        line((17.6, 10.2), (19.7, 18.6), 5.6)
+        pygame.draw.rect(s, clear, (*P(9.5, 6.4), int(5.0 * u), int(2.8 * u)), border_radius=int(1.0 * u))   # touchpad
         # D-pad
-        pygame.draw.rect(s, clear, (*P(4.7, 9.3), int(1.0 * u), int(3.4 * u)), border_radius=int(0.4 * u))
-        pygame.draw.rect(s, clear, (*P(3.5, 10.5), int(3.4 * u), int(1.0 * u)), border_radius=int(0.4 * u))
+        pygame.draw.rect(s, clear, (*P(5.9, 8.9), int(0.95 * u), int(3.2 * u)), border_radius=int(0.4 * u))
+        pygame.draw.rect(s, clear, (*P(4.8, 10.0), int(3.2 * u), int(0.95 * u)), border_radius=int(0.4 * u))
         # tombol aksi
-        for bx, by in ((18.3, 9.3), (18.3, 12.5), (16.7, 10.9), (19.9, 10.9)):
-            pygame.draw.circle(s, clear, P(bx, by), int(0.75 * u))
+        for bx, by in ((17.6, 8.9), (17.6, 12.1), (16.0, 10.5), (19.2, 10.5)):
+            pygame.draw.circle(s, clear, P(bx, by), int(0.72 * u))
         # stik analog
-        pygame.draw.circle(s, clear, P(8.6, 14.0), int(1.7 * u))
-        pygame.draw.circle(s, clear, P(15.4, 14.0), int(1.7 * u))
+        pygame.draw.circle(s, clear, P(9.3, 13.6), int(1.6 * u))
+        pygame.draw.circle(s, clear, P(14.7, 13.6), int(1.6 * u))
     elif name == "star":
         pts = []
         for k in range(10):
@@ -2651,18 +2651,15 @@ class Launcher:
             layer.blit(icon("trophy", int(30 * s), WHITE), (pad_x, top3 + int(24 * s)))
             hd = self.text("card_h", _("Trofi"), WHITE)
             layer.blit(hd, (pad_x + int(46 * s), top3 + int(25 * s)))
-            tt = self.text("card_h", f"{got} / {tot}" if tot else "—", WHITE)
+            tt = self.text("card_h", _("Total: {}").format(got), WHITE)
             layer.blit(tt, (w - pad_x - tt.get_width(), top3 + int(25 * s)))
-            names = (_("Platinum"), _("Emas"), _("Perak"), _("Perunggu"))
             cw = (w - pad_x * 2) // 4
-            cyy = top3 + int(116 * s)
+            cyy = top3 + int(h3 * 0.68)
             for i, (nm, col) in enumerate(TIERS):
                 cx = pad_x + cw * i
-                layer.blit(icon("trophy", int(32 * s), col), (cx, cyy - int(16 * s)))
+                layer.blit(icon("trophy", int(34 * s), col), (cx, cyy - int(17 * s)))
                 v = self.text("card_h", str(tiers[i]), WHITE)
-                layer.blit(v, (cx + int(44 * s), cyy - v.get_height() // 2))
-                tl = self.ellip("small", names[i], cw - int(8 * s), DIM)
-                layer.blit(tl, (cx, cyy + int(32 * s)))
+                layer.blit(v, (cx + int(48 * s), cyy - v.get_height() // 2))
         finally:
             self.screen = sub
         layer.set_alpha(int(255 * e))
