@@ -187,7 +187,16 @@ EN = {
     "Enter simpan    Esc batal": "Enter save    Esc cancel", "Nama disimpan": "Name saved",
     "Pilih foto profil": "Choose a profile picture",
     "Pakai foto profil Steam": "Use Steam profile picture",
-    "Memindai game…": "Scanning games…",  "Menyiapkan beranda…": "Preparing home…",
+    "Memindai game…": "Scanning games…",
+    "Tidak ada controller": "No controller", "Hubungkan lewat USB atau Bluetooth": "Connect via USB or Bluetooth",
+    "Baterai: Penuh": "Battery: Full", "Baterai: Sedang": "Battery: Medium", "Baterai: Rendah": "Battery: Low",
+    "Baterai: Hampir habis": "Battery: Critical", "Baterai: Kabel USB": "Battery: Wired (USB)",
+    "Baterai: tidak tersedia": "Battery: not available", "Ruang kosong": "Free space", "Penyimpanan": "Storage",
+    "Lainnya": "Other", "Koleksi": "Collection", "Total: {}": "Total: {}", "Tamat": "Completed",
+    "Terbaru": "Recent", "Waktu main": "Play time", "Panel kontrol": "Control panel",
+    "Controller terhubung": "Controller connected", "Controller terputus": "Controller disconnected",
+    "Baterai controller rendah": "Controller battery low", "{} controller lainnya": "{} more controllers",
+    "dari": "of",  "Menyiapkan beranda…": "Preparing home…",
     # v5 - mode konsol & daya
     "Mode konsol": "Console mode", "Muncul lagi setelah game ditutup": "Reappears after a game closes",
     "Daya": "Power", "Mode tidur": "Sleep", "Mulai ulang PC": "Restart PC", "Matikan PC": "Shut down PC",
@@ -1169,6 +1178,18 @@ def icon(name, size, color=(255, 255, 255)):
         line((3, 12), (21, 12), 1.9)
         pygame.draw.arc(s, c, (*P(4, -3), int(16 * u), int(12 * u)), math.radians(200), math.radians(340), int(1.7 * u))
         pygame.draw.arc(s, c, (*P(4, 15), int(16 * u), int(12 * u)), math.radians(20), math.radians(160), int(1.7 * u))
+    elif name == "battery":
+        pygame.draw.rect(s, c, (*P(2.5, 7), int(17 * u), int(10 * u)), width=int(1.9 * u), border_radius=int(2.4 * u))
+        pygame.draw.rect(s, c, (*P(20, 10), int(2 * u), int(4 * u)), border_radius=int(0.8 * u))
+        pygame.draw.rect(s, c, (*P(4.6, 9.1), int(4.5 * u), int(5.8 * u)), border_radius=int(0.8 * u))
+    elif name == "trophy":
+        pygame.draw.rect(s, c, (*P(6.5, 3), int(11 * u), int(8 * u)), border_bottom_left_radius=int(5.5 * u),
+                         border_bottom_right_radius=int(5.5 * u))
+        pygame.draw.arc(s, c, (*P(2.2, 4), int(6 * u), int(6 * u)), math.radians(90), math.radians(270), int(1.7 * u))
+        pygame.draw.arc(s, c, (*P(15.8, 4), int(6 * u), int(6 * u)), math.radians(-90), math.radians(90), int(1.7 * u))
+        pygame.draw.rect(s, c, (*P(10.8, 11), int(2.4 * u), int(5 * u)))
+        pygame.draw.rect(s, c, (*P(7, 16), int(10 * u), int(2.6 * u)), border_radius=int(1 * u))
+        pygame.draw.rect(s, c, (*P(5.5, 18.6), int(13 * u), int(2.6 * u)), border_radius=int(1.2 * u))
     elif name == "check":
         line((5, 12.5), (10, 17.5), 2.6)
         line((10, 17.5), (19.5, 6.5), 2.6)
@@ -1275,7 +1296,7 @@ def strip_logo_bg(surf):
 
 class Launcher:
     TABS = ["Semua", "Favorit", "Steam", "Folder"]
-    TOP_ICONS = ["search", "settings", "power", "profile"]
+    TOP_ICONS = ["search", "settings", "panel", "power", "profile"]
     TAB_LABELS = {"Folder": "PC"}   # nama tampilan tab (nama internal tetap)
 
     def __init__(self, cfg):
@@ -1292,12 +1313,18 @@ class Launcher:
         self.sounds = Sounds(cfg.get("ui_sounds", True))
         self.controllers = {}
         self.ctrl_joy_ids = set()
+        self.pads = {}              # instance_id -> {"name", "ctrl", "joy"}
+        self.started = time.time()
+        self._storage = None
+        self._pad_poll = 0.0
+        self._low_warned = set()
         self.joys = {}
         if sdl_controller:
             try:
                 sdl_controller.init()
             except Exception:
                 pass
+            self.scan_pads()
         self.clock = pygame.time.Clock()
         self.fetcher = ArtFetcher(cfg)
         self.tracker = PlayTracker()
@@ -1398,6 +1425,8 @@ class Launcher:
         t0 = time.time()
         last = t0
         skip = False
+        prepared = False
+        warm = []
         while True:
             for e in pygame.event.get():
                 if e.type == pygame.QUIT:
@@ -1406,6 +1435,8 @@ class Launcher:
                 elif e.type == pygame.MOUSEBUTTONDOWN:
                     self.sp_burst(e.pos)
                     skip = True
+                elif e.type == getattr(pygame, "CONTROLLERDEVICEADDED", -1):
+                    self.pad_added(e.device_index, silent=True)
                 elif e.type == pygame.KEYDOWN or e.type == getattr(pygame, "CONTROLLERBUTTONDOWN", -1) \
                         or e.type == getattr(pygame, "JOYBUTTONDOWN", -1):
                     skip = True
@@ -1414,17 +1445,26 @@ class Launcher:
             dt = min(0.05, now - last)
             last = now
             done = not th.is_alive()
+            if done and not prepared:
+                prepared = True
+                self.rescan(first=True, data=result.get("data"))
+                warm = self.warm_tasks()
             self.draw_splash(el, done, dt)
             pygame.display.flip()
+            # pemanasan beranda dicicil per frame (cover/latar didekode di balik layar loading)
+            budget = time.perf_counter() + 0.009
+            while warm and time.perf_counter() < budget:
+                try:
+                    warm.pop(0)()
+                except Exception as ex:
+                    print("warm:", ex)
             self.clock.tick(self.fps_cap)
-            if done and (el >= 3.0 or (skip and el >= 0.9)):
+            if done and prepared and not warm and (el >= 3.0 or (skip and el >= 0.9)):
                 break
-        self.rescan(first=True, data=result.get("data"))
         # transisi sinematik: kamera "menembus" logo -> layar loading membesar & memudar, beranda terungkap
         snap = self.screen.copy()                  # bingkai terakhir layar loading
         cx, cy = self.W // 2, int(self.H * 0.44)
         self.t0 = time.time()
-        self.draw()                                # pemanasan: gambar beranda sekali (cache cover/latar)
         W, H = self.W, self.H
         dur = 1.1
         f0 = time.perf_counter()
@@ -1456,6 +1496,32 @@ class Launcher:
             pygame.display.flip()
             self.clock.tick(self.fps_cap)
         self.t0 = time.time()
+
+    def warm_tasks(self):
+        """Daftar pekerjaan kecil untuk 'memanaskan' beranda selagi layar loading tampil."""
+        s = self.s
+        tasks = []
+        games = self.games[:10]
+        for g in games:
+            for k in ("cover", "hero", "logo"):
+                if g.get(k):
+                    tasks.append(lambda p=g[k]: self.load(p))
+        sel = self.sel
+        if sel:
+            tasks.append(lambda: self.bg_img(sel))
+            tasks.append(lambda: self.logo_img(sel, int(600 * s), int(220 * s)))
+        tasks.append(lambda: self.default_bg())
+
+        def offscreen():
+            real = self.screen
+            self.screen = pygame.Surface((self.W, self.H)).convert()
+            try:
+                self.draw()
+                self.draw()
+            finally:
+                self.screen = real
+        tasks.append(offscreen)
+        return tasks
 
     # --- layar loading interaktif -------------------------------------------------
     SP_COLORS = [(64, 224, 176), (255, 90, 110), (70, 150, 255), (255, 130, 200)]
@@ -1971,8 +2037,278 @@ class Launcher:
         self.screen.blit(sh, (pos[0] + off, pos[1] + off))
         self.screen.blit(self.text(key, s, color), pos)
 
-    def notify(self, msg):
-        self.toast = (msg, time.time())
+
+    # ---------------------------------------------------------------- controller & panel kontrol
+    BATTERY = {"empty": (5, "Baterai: Hampir habis"), "low": (25, "Baterai: Rendah"), "medium": (60, "Baterai: Sedang"),
+               "full": (100, "Baterai: Penuh"), "max": (100, "Baterai: Penuh"), "wired": (100, "Baterai: Kabel USB"),
+               "unknown": (None, "Baterai: tidak tersedia")}
+
+    @staticmethod
+    def pretty_pad_name(raw):
+        n = (raw or "").lower()
+        if "dualsense" in n or "ps5" in n:
+            return "DualSense Wireless Controller"
+        if "dualshock" in n or "ps4" in n or "wireless controller" in n:
+            return "DualShock 4 Wireless Controller"
+        if "xbox" in n or "xinput" in n:
+            return "Xbox Wireless Controller"
+        if "switch" in n or "pro controller" in n:
+            return "Switch Pro Controller"
+        return raw or "Controller"
+
+    def scan_pads(self):
+        try:
+            for i in range(sdl_controller.get_count()):
+                if sdl_controller.is_controller(i):
+                    self.pad_added(i, silent=True)
+        except Exception as e:
+            print("scan_pads:", e)
+
+    def pad_added(self, device_index, silent=False):
+        try:
+            c = sdl_controller.Controller(device_index)
+            j = c.as_joystick()
+            iid = j.get_instance_id()
+        except Exception as e:
+            print("pad:", e)
+            return
+        if iid in self.pads:
+            return
+        name = self.pretty_pad_name(j.get_name())
+        self.pads[iid] = {"name": name, "ctrl": c, "joy": j}
+        self.controllers[device_index] = c
+        self.ctrl_joy_ids.add(iid)
+        if not silent:
+            self.sounds.play("select")
+            self.notify(_("Controller terhubung") + " · " + name, "gamepad", (60, 220, 130))
+
+    def pad_removed(self, iid):
+        pad = self.pads.pop(iid, None)
+        self.ctrl_joy_ids.discard(iid)
+        self._low_warned.discard(iid)
+        if pad:
+            for k, v in list(self.controllers.items()):
+                if v is pad["ctrl"]:
+                    self.controllers.pop(k, None)
+            try:
+                pad["ctrl"].quit()
+            except Exception:
+                pass
+            self.sounds.play("back")
+            self.notify(_("Controller terputus") + " · " + pad["name"], "gamepad", (255, 150, 70))
+
+    def pad_battery(self, pad):
+        try:
+            lvl = pad["joy"].get_power_level()
+        except Exception:
+            lvl = "unknown"
+        return self.BATTERY.get(lvl, self.BATTERY["unknown"]) + (lvl,)
+
+    def poll_pads(self):
+        """Dipanggil berkala dari loop utama: peringatan baterai rendah."""
+        now = time.time()
+        if now - self._pad_poll < 5:
+            return
+        self._pad_poll = now
+        for iid, pad in list(self.pads.items()):
+            pct, _txt, lvl = self.pad_battery(pad)
+            if lvl in ("low", "empty"):
+                if iid not in self._low_warned:
+                    self._low_warned.add(iid)
+                    self.notify(_("Baterai controller rendah") + " · " + pad["name"], "battery", (255, 190, 60))
+            else:
+                self._low_warned.discard(iid)
+
+    def refresh_storage(self, force=False):
+        now = time.time()
+        if not force and self._storage and now - self._storage["t"] < 8:
+            return self._storage
+        import shutil
+        drives = {}
+        for g in self.all_games:
+            ins = g.get("install")
+            if ins:
+                a = Path(ins).anchor or str(SCRIPT_DIR.anchor)
+                drives.setdefault(a, 0)
+                drives[a] += g.get("size") or 0
+        anchor = max(drives, key=lambda k: (drives[k], k == str(SCRIPT_DIR.anchor))) if drives else str(SCRIPT_DIR.anchor)
+        try:
+            total, used, free = shutil.disk_usage(anchor)
+        except Exception:
+            total = used = free = 0
+        games_b = min(drives.get(anchor, 0), used)
+        self._storage = {"t": now, "drive": anchor.rstrip("\\/") or anchor, "total": total, "used": used, "free": free,
+                         "games": games_b, "other": max(0, used - games_b)}
+        return self._storage
+
+    def pad_ring(self, d, frac, col):
+        key = ("padring", d, round(frac, 2), col)
+        if key in self.cache:
+            return self.cache[key]
+        K = 3
+        S = d * K
+        surf = pygame.Surface((S, S), pygame.SRCALPHA)
+        w = max(3, int(S * 0.075))
+        cx = cy = S / 2
+        r_out, r_in = S / 2 - 2, S / 2 - 2 - w
+        pygame.draw.circle(surf, (255, 255, 255, 28), (cx, cy), r_out, w)
+        if frac > 0:
+            n = max(2, int(180 * frac))
+            a0 = -math.pi / 2
+            pts_o, pts_i = [], []
+            for k in range(n + 1):
+                a = a0 + math.tau * frac * k / n
+                pts_o.append((cx + math.cos(a) * r_out, cy + math.sin(a) * r_out))
+                pts_i.append((cx + math.cos(a) * r_in, cy + math.sin(a) * r_in))
+            pygame.draw.polygon(surf, (*col, 255), pts_o + pts_i[::-1])
+            mid = lambda a, b: ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
+            for a, b in ((pts_o[0], pts_i[0]), (pts_o[-1], pts_i[-1])):
+                pygame.draw.circle(surf, (*col, 255), mid(a, b), w / 2)
+        out = pygame.transform.smoothscale(surf, (d, d))
+        self.cache[key] = out
+        return out
+
+    def draw_battery_icon(self, center, w, h, pct, col):
+        s = self.s
+        r = pygame.Rect(0, 0, w, h)
+        r.center = center
+        pygame.draw.rect(self.screen, SOFT, r, width=max(1, int(2 * s)), border_radius=int(3 * s))
+        pygame.draw.rect(self.screen, SOFT, (r.right + 1, r.centery - h // 5, max(2, int(3 * s)), h * 2 // 5), border_radius=1)
+        if pct:
+            inner = r.inflate(-int(6 * s), -int(6 * s))
+            inner.w = max(2, int(inner.w * pct / 100))
+            pygame.draw.rect(self.screen, col, inner, border_radius=int(2 * s))
+
+    def draw_panel(self, ov):
+        s = self.s
+        t = time.time() - ov["t0"]
+        e = 1 - (1 - min(1.0, t / 0.32)) ** 3
+        d = pygame.Surface((self.W, self.H), pygame.SRCALPHA)
+        d.fill((0, 0, 0, int(120 * e)))
+        self.screen.blit(d, (0, 0))
+        w = int(590 * s)
+        gap = int(20 * s)
+        pad_x = int(28 * s)
+        h1, h2, h3 = int(190 * s), int(206 * s), int(196 * s)
+        x = self.W - int(64 * s) - w + int((1 - e) * 70 * s)
+        y = int(138 * s)
+        total_h = h1 + h2 + h3 + gap * 2
+        ov["panel"] = pygame.Rect(x, y, w, total_h)
+        ov["rects"] = []
+        layer = pygame.Surface((w, total_h), pygame.SRCALPHA)
+
+        def card(top, h):
+            r = pygame.Rect(0, top, w, h)
+            pygame.draw.rect(layer, (18, 22, 36, 238), r, border_radius=int(22 * s))
+            pygame.draw.rect(layer, (255, 255, 255, 26), r, width=1, border_radius=int(22 * s))
+            return r
+
+        # ---- kartu 1: controller
+        r1 = card(0, h1)
+        pads = list(self.pads.values())
+        sub = self.screen
+        self.screen = layer              # helper menggambar ke layer
+        try:
+            D = int(124 * s)
+            cx0, cy0 = pad_x + D // 2, r1.centery
+            if pads:
+                pad = pads[0]
+                pct, txt, lvl = self.pad_battery(pad)
+                col = (60, 220, 130) if pct is None or pct > 30 else ((255, 190, 60) if pct > 10 else (255, 90, 80))
+                ring = self.pad_ring(D, 1.0 if pct is None else max(0.06, pct / 100), col)
+                name = pad["name"]
+                line2 = _(txt)
+                if len(pads) > 1:
+                    line2 += "   ·   " + _("{} controller lainnya").format(len(pads) - 1)
+            else:
+                ring = self.pad_ring(D, 1.0, (110, 118, 140))
+                name = _("Tidak ada controller")
+                line2 = _("Hubungkan lewat USB atau Bluetooth")
+            layer.blit(ring, ring.get_rect(center=(cx0, cy0)))
+            ic = icon("gamepad", int(D * 0.42), WHITE if pads else DIM)
+            layer.blit(ic, ic.get_rect(center=(cx0, cy0 + int(4 * s))))
+            if pads:
+                n = self.text("small", "1", WHITE)
+                layer.blit(n, n.get_rect(center=(cx0, cy0 - int(D * 0.30))))
+                pct = self.pad_battery(pads[0])[0]
+                self.draw_battery_icon((cx0 - int(2 * s), cy0 + int(D * 0.30)), int(26 * s), int(12 * s), pct,
+                                       (60, 220, 130) if pct is None or pct > 30 else (255, 190, 60))
+            tx = cx0 + D // 2 + int(30 * s)
+            nm = self.ellip("card", name, w - tx - pad_x, WHITE)
+            l2 = self.ellip("small", line2, w - tx - pad_x, DIM)
+            layer.blit(nm, (tx, r1.centery - nm.get_height() // 2 - int(14 * s)))
+            layer.blit(l2, (tx, r1.centery + int(10 * s)))
+
+            # ---- kartu 2: penyimpanan
+            top2 = h1 + gap
+            r2 = card(top2, h2)
+            st = self.refresh_storage()
+            layer.blit(icon("disk", int(30 * s), WHITE), (pad_x, top2 + int(24 * s)))
+            hd = self.text("card_h", _("Penyimpanan") + f" ({st['drive']})", WHITE)
+            layer.blit(hd, (pad_x + int(46 * s), top2 + int(25 * s)))
+            pygame.draw.circle(layer, (120, 128, 150), (pad_x + int(8 * s), top2 + int(96 * s)), int(6 * s))
+            fl = self.text("card", _("Ruang kosong"), SOFT)
+            layer.blit(fl, (pad_x + int(26 * s), top2 + int(96 * s) - fl.get_height() // 2))
+            fv = self.text("card_h", human_size(st["free"]) or "—", WHITE)
+            layer.blit(fv, (w - pad_x - fv.get_width(), top2 + int(96 * s) - fv.get_height() // 2))
+            bw, bh = w - pad_x * 2, int(16 * s)
+            bx, by = pad_x, top2 + int(128 * s)
+            pygame.draw.rect(layer, (70, 76, 96, 255), (bx, by, bw, bh), border_radius=bh // 2)
+            tot = max(1, st["total"])
+            gw = int(bw * st["games"] / tot)
+            ow = int(bw * st["other"] / tot)
+            if st["games"] and gw < bh:
+                gw = bh
+            seg = pygame.Surface((bw, bh), pygame.SRCALPHA)
+            if gw:
+                for xx in range(gw):
+                    k = xx / max(1, gw)
+                    pygame.draw.line(seg, (int(0 + 40 * k), int(170 - 40 * k), 255), (xx, 0), (xx, bh))
+            if ow:
+                pygame.draw.rect(seg, (112, 56, 250), (gw, 0, ow, bh))
+            mask = pygame.Surface((bw, bh), pygame.SRCALPHA)
+            pygame.draw.rect(mask, (255, 255, 255, 255), (0, 0, bw, bh), border_radius=bh // 2)
+            seg.blit(mask, (0, 0), special_flags=pygame.BLEND_RGBA_MIN)
+            layer.blit(seg, (bx, by))
+            layer.blit(self.ellip("small", f"{_('Game')} {human_size(st['games']) or '0 B'}   ·   {_('Lainnya')} "
+                                           f"{human_size(st['other']) or '0 B'}   ·   Total {human_size(st['total']) or '—'}",
+                                  bw, DIM), (bx, by + bh + int(14 * s)))
+
+            # ---- kartu 3: koleksi (ringkasan perpustakaan)
+            top3 = h1 + h2 + gap * 2
+            r3 = card(top3, h3)
+            games = self.all_games
+            fav = set(self.cfg.get("favorites", []))
+            status = self.cfg.get("status", {})
+            recent = time.time() - 21 * 86400
+            n_fav = sum(1 for g in games if g["id"] in fav)
+            n_done = sum(1 for g in games if status.get(g["id"]) == "done")
+            n_play = sum(1 for g in games if g["last"] > recent)
+            hours = sum(g["playtime"] for g in games)
+            layer.blit(icon("trophy", int(30 * s), WHITE), (pad_x, top3 + int(24 * s)))
+            hd = self.text("card_h", _("Koleksi"), WHITE)
+            layer.blit(hd, (pad_x + int(46 * s), top3 + int(25 * s)))
+            tt = self.text("card_h", _("Total: {}").format(len(games)), WHITE)
+            layer.blit(tt, (w - pad_x - tt.get_width(), top3 + int(25 * s)))
+            cells = [("star", (255, 205, 80), str(n_fav)), ("flag", (90, 200, 255), str(n_done)),
+                     ("play", (110, 230, 160), str(n_play)), ("clock", (200, 205, 225), human_time(hours))]
+            cw = (w - pad_x * 2) // 4
+            cyy = top3 + int(116 * s)
+            for i, (ic_name, col, val) in enumerate(cells):
+                cx = pad_x + cw * i
+                layer.blit(icon(ic_name, int(32 * s), col), (cx, cyy - int(16 * s)))
+                v = self.text("card_h", val, WHITE)
+                layer.blit(v, (cx + int(44 * s), cyy - v.get_height() // 2))
+            for i, lab in enumerate((_("Favorit"), _("Tamat"), _("Terbaru"), _("Waktu main"))):
+                tl = self.ellip("small", lab, cw - int(8 * s), DIM)
+                layer.blit(tl, (pad_x + cw * i, cyy + int(32 * s)))
+        finally:
+            self.screen = sub
+        layer.set_alpha(int(255 * e))
+        self.screen.blit(layer, (x, y))
+
+    def notify(self, msg, icon_name=None, color=(120, 185, 255)):
+        self.toast = (msg, time.time(), icon_name, color)
 
     # ---------------------------------------------------------------- aksi
     def play_selected(self):
@@ -2045,6 +2381,9 @@ class Launcher:
                 ("exit", _("Keluar dari launcher"), None, self.quit),
             ]
             self.overlay = {"type": "menu", "title": _("Pengaturan"), "icon": "gear", "items": items, "i": keep_i}
+        elif kind == "panel":
+            self.refresh_storage(force=True)
+            self.overlay = {"type": "panel", "t0": time.time(), "rects": []}
         elif kind == "profile":
             total = sum(x["playtime"] for x in self.all_games)
             most = max(self.all_games, key=lambda x: x["playtime"], default=None)
@@ -2379,6 +2718,11 @@ class Launcher:
                 else:
                     self.open_menu("settings", keep_i=8)
             return
+        if ov["type"] == "panel":
+            if d in ("back", "ok"):
+                self.sounds.play("back")
+                self.close_overlay()
+            return
         if d == "back":
             self.sounds.play("back")
             self.close_overlay()
@@ -2500,12 +2844,9 @@ class Launcher:
                     self.nav(keymap[k])
         # ---- controller (pemetaan seragam PS/Xbox) ----
         elif e.type == pygame.CONTROLLERDEVICEADDED and sdl_controller:
-            try:
-                c = sdl_controller.Controller(e.device_index)
-                self.controllers[e.device_index] = c
-                self.ctrl_joy_ids.add(c.as_joystick().get_instance_id())
-            except Exception:
-                pass
+            self.pad_added(e.device_index, silent=time.time() - self.started < 4)
+        elif e.type == pygame.CONTROLLERDEVICEREMOVED:
+            self.pad_removed(getattr(e, "instance_id", None))
         elif e.type == pygame.CONTROLLERBUTTONDOWN:
             m = {pygame.CONTROLLER_BUTTON_A: "ok", pygame.CONTROLLER_BUTTON_B: "back",
                  pygame.CONTROLLER_BUTTON_DPAD_LEFT: "left", pygame.CONTROLLER_BUTTON_DPAD_RIGHT: "right",
@@ -2513,6 +2854,11 @@ class Launcher:
                  pygame.CONTROLLER_BUTTON_LEFTSHOULDER: "l1", pygame.CONTROLLER_BUTTON_RIGHTSHOULDER: "r1"}
             if e.button in m:
                 self.nav(m[e.button])
+            elif e.button == pygame.CONTROLLER_BUTTON_GUIDE:
+                if ov and ov["type"] == "panel":
+                    self.close_overlay()
+                elif not ov:
+                    self.open_menu("panel")
             elif e.button == pygame.CONTROLLER_BUTTON_START:
                 self.open_menu("settings") if not ov else self.close_overlay()
             elif e.button == pygame.CONTROLLER_BUTTON_Y:
@@ -2720,8 +3066,11 @@ class Launcher:
                 pygame.draw.circle(self.screen, (40, 200, 90), (r.right - int(12 * s), r.bottom - int(12 * s)), int(7 * s))
                 pygame.draw.circle(self.screen, BG_DARK, (r.right - int(12 * s), r.bottom - int(12 * s)), int(7 * s), max(1, int(2 * s)))
             else:
-                ic = icon({"search": "search", "settings": "gear", "power": "power"}[name], size, col)
+                ic = icon({"search": "search", "settings": "gear", "power": "power", "panel": "gamepad"}[name], size, col)
                 self.screen.blit(ic, ic.get_rect(center=r.center))
+                if name == "panel" and self.pads:      # titik hijau = ada controller terhubung
+                    pygame.draw.circle(self.screen, (40, 200, 90), (r.right - int(14 * s), r.top + int(14 * s)), int(6 * s))
+                    pygame.draw.circle(self.screen, BG_DARK, (r.right - int(14 * s), r.top + int(14 * s)), int(6 * s), max(1, int(2 * s)))
             self.hit.append(("top", idx, r))
         # indikator unduh artwork
         if self.fetcher.busy:
@@ -2940,16 +3289,31 @@ class Launcher:
         return self.cache[key]
 
     def draw_toast(self):
-        if self.toast and time.time() - self.toast[1] < 3.2:
-            s = self.s
-            t = self.text("toast", self.toast[0])
-            box = pygame.Rect(0, 0, t.get_width() + int(56 * s), t.get_height() + int(30 * s))
-            box.midtop = (self.W // 2, int(112 * s))
-            surf = pygame.Surface(box.size, pygame.SRCALPHA)
-            pygame.draw.rect(surf, (*PANEL, 240), surf.get_rect(), border_radius=int(14 * s))
-            pygame.draw.rect(surf, (255, 255, 255, 30), surf.get_rect(), width=1, border_radius=int(14 * s))
-            surf.blit(t, (int(28 * s), int(15 * s)))
-            self.screen.blit(surf, box)
+        if not self.toast:
+            return
+        el = time.time() - self.toast[1]
+        if el >= 3.6:
+            return
+        s = self.s
+        ic_name = self.toast[2] if len(self.toast) > 2 else None
+        col = self.toast[3] if len(self.toast) > 3 else WHITE
+        t = self.text("toast", self.toast[0])
+        icw = int(40 * s) if ic_name else 0
+        box = pygame.Rect(0, 0, t.get_width() + int(56 * s) + icw, max(t.get_height(), icw) + int(30 * s))
+        k_in = 1 - (1 - min(1.0, el / 0.3)) ** 3
+        k_out = min(1.0, max(0.0, (3.6 - el) / 0.35))
+        box.midtop = (self.W // 2, int(112 * s) - int((1 - k_in) * 40 * s))
+        surf = pygame.Surface(box.size, pygame.SRCALPHA)
+        pygame.draw.rect(surf, (*PANEL, 240), surf.get_rect(), border_radius=int(box.h // 2 if ic_name else 14 * s))
+        pygame.draw.rect(surf, (255, 255, 255, 30), surf.get_rect(), width=1, border_radius=int(box.h // 2 if ic_name else 14 * s))
+        x0 = int(28 * s)
+        if ic_name:
+            ic = icon(ic_name, int(30 * s), col)
+            surf.blit(ic, ic.get_rect(midleft=(x0, box.h // 2)))
+            x0 += icw
+        surf.blit(t, (x0, (box.h - t.get_height()) // 2))
+        surf.set_alpha(int(255 * k_in * k_out))
+        self.screen.blit(surf, box)
 
     # ---------- overlay ----------
     def dim(self, a=170):
@@ -3156,7 +3520,7 @@ class Launcher:
                 self.draw_hero()
                 self.draw_cards()
         if self.overlay:
-            {"menu": self.draw_menu, "grid": self.draw_grid, "input": self.draw_input}[self.overlay["type"]](self.overlay)
+            {"menu": self.draw_menu, "grid": self.draw_grid, "input": self.draw_input, "panel": self.draw_panel}[self.overlay["type"]](self.overlay)
         if time.time() - self.t0 < 7 and not self.overlay:
             a = int(255 * min(1, (7 - (time.time() - self.t0)) / 1.5))
             t = self.text("small", _("← → pilih    ↑ ↓ pindah area    Enter mainkan    Ctrl+F cari    Esc menu"), DIM)
@@ -3183,6 +3547,7 @@ class Launcher:
                         self.summon()
             except queue.Empty:
                 pass
+            self.poll_pads()
             if pygame.display.get_active() or self.focused:
                 self.draw()
                 pygame.display.flip()
