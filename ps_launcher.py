@@ -3367,12 +3367,7 @@ class Launcher:
         cards = [
             ("trophy", _("Trofi"), None),
             ("clock", _("Aktivitas"), [(_("Terakhir dimainkan"), human_ago(g["last"])), (_("Waktu bermain"), human_time(g["playtime"]))]),
-            ("folder", _("Lokasi"), [(g["source"] if g["source"] == "Steam" else _("Folder lokal"), str(g["install"] or Path(g["launch"]).parent))]),
         ]
-        shots = shots_for(self.cfg, g["display"])
-        cards.append(("image", _("Tangkapan layar"),
-                      [(_("{} gambar").format(len(shots)) if shots else _("Belum ada"),
-                        "" if shots else _("Tekan Share/Create saat bermain"))]))
         for ic, head, rows in cards:
             if x > self.W:
                 break
@@ -3398,10 +3393,6 @@ class Launcher:
                     card.blit(l, (int(24 * s) + (cx - int(62 * s)), int(62 * s)))
                     card.blit(t, (int(24 * s) + (cx - int(62 * s)), int(88 * s)))
                     cx += int(240 * s)
-            if head == _("Tangkapan layar") and shots:
-                th = self.shot_thumb(shots[0], int(cw * 0.42), int(ch * 0.42))
-                if th:
-                    card.blit(th, (cw - th.get_width() - int(22 * s), int(20 * s)))
             self.screen.blit(card, (x, y))
             x += cw + int(28 * s)
 
