@@ -1403,9 +1403,12 @@ def icon(name, size, color=(255, 255, 255)):
         for gx in range(3):
             for gy in range(2):
                 pygame.draw.rect(s, c, (*P(3 + gx * 4.3, 3 + gy * 4.3), int(3.2 * u), int(3.2 * u)), border_radius=int(0.6 * u))
-        pygame.draw.rect(s, c, (*P(8, 13), int(14 * u), int(8 * u)), border_radius=int(4 * u))
-        pygame.draw.circle(s, clear, P(11.5, 17), int(1.3 * u))
-        pygame.draw.circle(s, clear, P(18.5, 17), int(1.3 * u))
+        pygame.draw.rect(s, c, (*P(7.4, 12.2), int(15.6 * u), int(6.8 * u)), border_radius=int(3.4 * u))   # DualSense mini
+        line((10.8, 16.2), (9.4, 21.8), 4.2)
+        line((19.6, 16.2), (21.0, 21.8), 4.2)
+        pygame.draw.rect(s, clear, (*P(12.6, 13.1), int(4.8 * u), int(1.7 * u)), border_radius=int(0.8 * u))
+        pygame.draw.circle(s, clear, P(11.8, 17.0), int(1.15 * u))
+        pygame.draw.circle(s, clear, P(18.6, 17.0), int(1.15 * u))
     elif name == "gamepad":
         pygame.draw.rect(s, c, (*P(2, 7), int(20 * u), int(11 * u)), border_radius=int(5.5 * u))
         line((6, 12.5), (10, 12.5), 1.8)
