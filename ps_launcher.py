@@ -1420,14 +1420,39 @@ class Launcher:
             if done and (el >= 3.0 or (skip and el >= 0.9)):
                 break
         self.rescan(first=True, data=result.get("data"))
-        # transisi: layar loading memudar, beranda muncul
-        splash = self.screen.copy()
-        f0 = time.time()
-        while (k := (time.time() - f0) / 0.45) < 1:
+        # transisi sinematik: kamera "menembus" logo -> layar loading membesar & memudar, beranda terungkap
+        snap = self.screen.copy()                  # bingkai terakhir layar loading
+        cx, cy = self.W // 2, int(self.H * 0.44)
+        self.t0 = time.time()
+        self.draw()                                # pemanasan: gambar beranda sekali (cache cover/latar)
+        W, H = self.W, self.H
+        dur = 1.1
+        f0 = time.perf_counter()
+        last = f0
+        while True:
+            now = time.perf_counter()
+            k = (now - f0) / dur
+            if k >= 1:
+                break
+            last = now
             pygame.event.pump()
+            ease_o = 1 - (1 - k) ** 3                          # keluar: cepat lalu melambat
+            ease_i = k * k * (3 - 2 * k)                       # halus
             self.draw()
-            splash.set_alpha(int(255 * (1 - k) ** 1.6))
-            self.screen.blit(splash, (0, 0))
+            # beranda sedikit "mendarat" dari agak besar -> normal (gelap di awal, terang di akhir)
+            # layar loading: membesar ke arah logo sambil memudar
+            z = 1.0 + 0.18 * ease_o
+            sw, sh = int(W * z), int(H * z)
+            layer = pygame.transform.scale(snap, (sw, sh))
+            ox = int(cx - (cx * z))
+            oy = int(cy - (cy * z))
+            layer.set_alpha(int(255 * (1 - ease_i) ** 1.3))
+            self.screen.blit(layer, (ox, oy))
+            # gelombang cahaya dari logo
+            if k < 0.85:
+                kk = k / 0.85
+                self.sp_ring(cx, cy, (80 + 900 * (1 - (1 - kk) ** 2.2)) * self.s, 170 * (1 - kk) ** 1.3, max(2, int(4 * self.s)))
+                self.sp_ring(cx, cy, (40 + 640 * (1 - (1 - kk) ** 2.2)) * self.s, 90 * (1 - kk) ** 1.3, max(1, int(2 * self.s)))
             pygame.display.flip()
             self.clock.tick(self.fps_cap)
         self.t0 = time.time()
