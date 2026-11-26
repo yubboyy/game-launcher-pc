@@ -187,6 +187,7 @@ EN = {
     "Enter simpan    Esc batal": "Enter save    Esc cancel", "Nama disimpan": "Name saved",
     "Pilih foto profil": "Choose a profile picture",
     "Pakai foto profil Steam": "Use Steam profile picture",
+    "Memindai game…": "Scanning games…", "Menyiapkan beranda…": "Preparing home…",
     # v5 - mode konsol & daya
     "Mode konsol": "Console mode", "Muncul lagi setelah game ditutup": "Reappears after a game closes",
     "Daya": "Power", "Mode tidur": "Sleep", "Mulai ulang PC": "Restart PC", "Matikan PC": "Shut down PC",
@@ -1189,6 +1190,7 @@ class Sounds:
             self.select = self._tone([(880, 0.05), (1320, 0.07)], 0.16)
             self.back = self._tone([(700, 0.05), (520, 0.06)], 0.13)
             self.shutter = self._tone([(2400, 0.02), (1600, 0.05)], 0.22)
+            self.boot = self._tone([(523, 0.10), (659, 0.10), (784, 0.10), (1047, 0.32)], 0.10)
             self.ok = True
         except Exception:
             pass
@@ -1272,7 +1274,7 @@ class Launcher:
         self.axis_state = {}
         self.t0 = time.time()
         self.setup_display()
-        self.rescan(first=True)
+        self.boot()
 
     # ---------------------------------------------------------------- setup
     def setup_display(self):
@@ -1321,10 +1323,92 @@ class Launcher:
         self.bg_fade = 1.0
         self.vignette = self.make_vignette()
 
+    # ---------------------------------------------------------------- layar loading
+    def boot(self):
+        """Layar pembuka: logo muncul perlahan + indikator memuat, sementara game dipindai di belakang."""
+        result = {}
+
+        def work():
+            try:
+                result["data"] = scan_all(self.cfg)
+            except Exception as e:
+                print("scan:", e)
+                result["data"] = ([], find_steam_path())
+        th = threading.Thread(target=work, daemon=True)
+        th.start()
+        logo_path = next((p for p in (SCRIPT_DIR / "gamepad_512.png", SCRIPT_DIR / "gamepad.png") if p.exists()), None)
+        try:
+            self._logo = pygame.image.load(str(logo_path)).convert_alpha() if logo_path else icon("gamepad", 256)
+        except Exception:
+            self._logo = icon("gamepad", 256)
+        self.sounds.play("boot")
+        t0 = time.time()
+        while True:
+            for e in pygame.event.get():
+                if e.type == pygame.QUIT:
+                    pygame.quit()
+                    sys.exit(0)
+            el = time.time() - t0
+            done = not th.is_alive()
+            self.draw_splash(el, done)
+            pygame.display.flip()
+            self.clock.tick(60)
+            if done and el >= 1.9:
+                break
+        self.rescan(first=True, data=result.get("data"))
+        # transisi: layar loading memudar, beranda muncul
+        splash = self.screen.copy()
+        f0 = time.time()
+        while (k := (time.time() - f0) / 0.45) < 1:
+            pygame.event.pump()
+            self.draw()
+            splash.set_alpha(int(255 * (1 - k) ** 1.6))
+            self.screen.blit(splash, (0, 0))
+            pygame.display.flip()
+            self.clock.tick(60)
+        self.t0 = time.time()
+
+    def draw_splash(self, el, done):
+        s = self.s
+        self.screen.blit(self.default_bg(), (0, 0))
+        ease = lambda x: 1 - (1 - max(0.0, min(1.0, x))) ** 3
+        a = ease(el / 0.8)
+        cx, cy = self.W // 2, int(self.H * 0.44)
+        # cahaya lembut berdenyut di belakang logo
+        r = int(260 * s * (0.9 + 0.08 * math.sin(el * 2.2)))
+        glow = pygame.Surface((r * 2, r * 2), pygame.SRCALPHA)
+        for k in range(16, 0, -1):
+            pygame.draw.circle(glow, (60, 140, 255, int(9 * a * (1 - k / 16) ** 1.2)), (r, r), int(r * k / 16))
+        self.screen.blit(glow, (cx - r, cy - r))
+        # logo: muncul perlahan sambil membesar sedikit
+        size = int(230 * s * (0.86 + 0.14 * a))
+        logo = pygame.transform.smoothscale(self._logo, (size, size))
+        logo.set_alpha(int(255 * a))
+        self.screen.blit(logo, logo.get_rect(center=(cx, cy)))
+        # nama program
+        ta = ease((el - 0.35) / 0.7)
+        if ta > 0:
+            t = self.text("tab", "Game Launcher")
+            t.set_alpha(int(255 * ta))
+            self.screen.blit(t, t.get_rect(center=(cx, cy + size // 2 + int(56 * s))))
+        # indikator memuat (titik berdenyut ala konsol)
+        la = ease((el - 0.8) / 0.4)
+        if la > 0:
+            by = int(self.H * 0.80)
+            for i in range(3):
+                ph = (math.sin(el * 5 - i * 0.7) + 1) / 2
+                rr = int((5 + 3 * ph) * s)
+                dot = pygame.Surface((rr * 2 + 2, rr * 2 + 2), pygame.SRCALPHA)
+                pygame.draw.circle(dot, (255, 255, 255, int((110 + 145 * ph) * la)), (rr + 1, rr + 1), rr)
+                self.screen.blit(dot, dot.get_rect(center=(cx + (i - 1) * int(30 * s), by)))
+            msg = self.text("small", _("Menyiapkan beranda…") if done else _("Memindai game…"), DIM)
+            msg.set_alpha(int(255 * la))
+            self.screen.blit(msg, msg.get_rect(center=(cx, by + int(40 * s))))
+
     # ---------------------------------------------------------------- data
-    def rescan(self, first=False, force_art=False):
+    def rescan(self, first=False, force_art=False, data=None):
         sel_id = self.sel["id"] if getattr(self, "games", None) and self.sel else None
-        self.all_games, self.steam = scan_all(self.cfg)
+        self.all_games, self.steam = data if data else scan_all(self.cfg)
         self.steam_user = steam_profile(self.steam)
         self.tracker.set_games(self.all_games)
         self.apply_tab(keep=sel_id)

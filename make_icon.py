@@ -1,70 +1,45 @@
-"""Buat ikon launcher (gamepad.png + gamepad.ico) dari icon_source.png.
-
-Latar putih di LUAR garis controller dibuat transparan (flood fill dari tepi),
-badan controller yang putih tetap utuh, lalu ditaruh di atas kotak biru membulat.
-"""
+"""Buat ikon launcher (gamepad.png + gamepad.ico) dari icon_source.png di atas latar biru."""
 from pathlib import Path
+
 from PIL import Image, ImageDraw, ImageFilter
 
 D = Path(__file__).resolve().parent
 S = 1024
 
+# latar: kotak membulat dengan gradasi biru (ala PlayStation)
+grad = Image.new("RGBA", (S, S))
+gd = ImageDraw.Draw(grad)
+top, bottom = (24, 128, 255), (0, 62, 170)
+for y in range(S):
+    t = y / (S - 1)
+    gd.line([(0, y), (S, y)], fill=tuple(int(top[i] + (bottom[i] - top[i]) * t) for i in range(3)) + (255,))
+mask = Image.new("L", (S, S), 0)
+ImageDraw.Draw(mask).rounded_rectangle([24, 24, S - 24, S - 24], radius=220, fill=255)
+icon = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+icon.paste(grad, (0, 0), mask)
 
-def cut_background(img):
-    img = img.convert("RGB")
-    w, h = img.size
-    marker = (255, 0, 255)
-    work = img.copy()
-    for xy in [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1), (w // 2, 0), (w // 2, h - 1), (0, h // 2), (w - 1, h // 2)]:
-        if sum(work.getpixel(xy)) > 600:              # hanya titik tepi yang putih
-            ImageDraw.floodfill(work, xy, marker, thresh=60)
-    mask = Image.new("L", (w, h), 255)
-    mp, wp = mask.load(), work.load()
-    for y in range(h):
-        for x in range(w):
-            if wp[x, y] == marker:
-                mp[x, y] = 0
-    mask = mask.filter(ImageFilter.MinFilter(3)).filter(ImageFilter.GaussianBlur(0.6))  # rapikan tepi JPEG
-    out = img.convert("RGBA")
-    out.putalpha(mask)
-    return out.crop(out.getbbox())
+# kilau halus di bagian atas
+shine = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+ImageDraw.Draw(shine).ellipse([-200, -620, S + 200, 380], fill=(255, 255, 255, 38))
+icon.alpha_composite(Image.composite(shine, Image.new("RGBA", (S, S)), mask))
 
+# controller piksel: diperbesar dengan NEAREST agar piksel tetap tajam
+ctrl = Image.open(D / "icon_source.png").convert("RGBA")
+tw = int(S * 0.80)
+th = round(ctrl.height * tw / ctrl.width)
+ctrl = ctrl.resize((tw, th), Image.NEAREST)
+x, y = (S - tw) // 2, (S - th) // 2 + 10
 
-def blue_tile():
-    tile = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    grad = Image.new("RGBA", (S, S))
-    gd = ImageDraw.Draw(grad)
-    for y in range(S):
-        t = y / S
-        gd.line([(0, y), (S, y)], fill=(int(32 - 12 * t), int(110 - 60 * t), int(245 - 95 * t), 255))
-    mask = Image.new("L", (S, S), 0)
-    ImageDraw.Draw(mask).rounded_rectangle([36, 36, S - 36, S - 36], radius=220, fill=255)
-    tile.paste(grad, (0, 0), mask)
-    # kilau halus di bagian atas
-    shine = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    ImageDraw.Draw(shine).ellipse([-200, -620, S + 200, 380], fill=(255, 255, 255, 28))
-    tile.alpha_composite(Image.composite(shine, Image.new("RGBA", (S, S)), mask))
-    return tile
+# bayangan lembut di bawah controller
+shadow = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+sh = Image.new("RGBA", ctrl.size, (0, 20, 60, 150))
+shadow.paste(sh, (x, y + 26), ctrl)
+shadow = shadow.filter(ImageFilter.GaussianBlur(22))
+icon.alpha_composite(Image.composite(shadow, Image.new("RGBA", (S, S)), mask))
+icon.alpha_composite(ctrl, (x, y))
 
-
-def main():
-    src = Image.open(D / "icon_source.png")
-    pad = cut_background(src)
-    target_w = int(S * 0.80)
-    scale = target_w / pad.width
-    pad = pad.resize((target_w, int(pad.height * scale)), Image.LANCZOS)
-    tile = blue_tile()
-    # bayangan lembut agar controller "mengambang"
-    shadow = Image.new("RGBA", pad.size, (0, 0, 0, 0))
-    shadow.putalpha(pad.getchannel("A").point(lambda a: int(a * 0.35)))
-    shadow = shadow.filter(ImageFilter.GaussianBlur(14))
-    x, y = (S - pad.width) // 2, (S - pad.height) // 2
-    tile.alpha_composite(shadow, (x, y + 18))
-    tile.alpha_composite(pad, (x, y))
-    tile.resize((256, 256), Image.LANCZOS).save(D / "gamepad.png")
-    tile.resize((256, 256), Image.LANCZOS).save(D / "gamepad.ico", sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
-    print("icon ok")
-
-
-if __name__ == "__main__":
-    main()
+png = icon.resize((256, 256), Image.LANCZOS)
+png.save(D / "gamepad.png")
+icon.resize((512, 512), Image.LANCZOS).save(D / "gamepad_512.png")
+png.save(D / "gamepad.ico", sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
+print("icon ok")
