@@ -194,6 +194,7 @@ DEFAULT_CONFIG = {
     "fullscreen": True,
     "ui_sounds": True,
     "auto_artwork": True,
+    "auto_drives": True,          # baca game di SSD/HDD/flashdisk yang dicolok
     "use_proxies": True,          # pakai proxy publik bila server Steam diblokir ISP
     "show_hidden": False,
     "hidden": [],
@@ -344,7 +345,7 @@ EN = {
     "Paling sering dimainkan": "Most played", "Belum ada game yang dimainkan": "No games played yet",
     "Filter": "Filter", "Urut": "Sort", "Nama": "Name", "Terakhir dimainkan": "Last played", "Waktu bermain": "Play time",
     "Ukuran": "Size", "Semua": "All", "Favorit": "Favorites", "Belum dimainkan": "Unplayed", "Tamat": "Completed",
-    "Trofi terbuka": "Trophy unlocked", "Game baru ditemukan": "New game found", "{} game dihapus dari daftar": "{} games removed from the list",
+    "Trofi terbuka": "Trophy unlocked", "Game baru ditemukan": "New game found", "Drive": "Drive", "game ditemukan": "games found", "terhubung, tidak ada game": "connected, no games found", "dilepas": "removed", "game disembunyikan": "games hidden", "Baca game dari SSD/HDD/flashdisk": "Read games from SSD/HDD/USB drives", "{} game dihapus dari daftar": "{} games removed from the list",
     "Cadangan dibuat": "Backup created", "Gagal membuat cadangan: {}": "Backup failed: {}", "Belum ada cadangan": "No backups yet",
     "Ya, pulihkan": "Yes, restore", "Pulihkan cadangan?": "Restore backup?",
     "Favorit, status, koleksi & waktu main akan diganti dengan isi cadangan": "Favorites, status, collections & play time will be replaced by the backup",
@@ -618,7 +619,7 @@ def user_art(folder: Path):
     return res
 
 
-def scan_folders(folders, steam_installs):
+def scan_folders(folders, steam_installs, only=None):
     games, done = [], set()
     for root in folders:
         root = Path(os.path.expandvars(os.path.expanduser(root)))
@@ -629,6 +630,8 @@ def scan_folders(folders, steam_installs):
             continue
         done.add(key)
         for item in sorted(root.iterdir(), key=lambda p: p.name.lower()):
+            if only and item.name != only:
+                continue
             try:
                 if item.is_dir():
                     if item.resolve() in steam_installs:
@@ -659,6 +662,101 @@ def scan_folders(folders, steam_installs):
     return games
 
 
+# ---------------------------------------------------------------- drive eksternal (SSD / HDD / flashdisk)
+DRIVE_DIRS = ["Games", "Game", "Game Steam", "GameSteam", "Steam Games", "SteamLibrary", "Steam", "Epic Games",
+              "GOG Games", "GOG", "PC Games", "Games PC", "Game PC", "My Games", "Permainan"]
+DRIVE_SKIP = re.compile(r"^(\$|system volume information|recovery|found\.\d+|config\.msi|msocache|windows|program files|programdata|users|boot|efi)", re.I)
+
+
+def external_drives():
+    """Daftar [(root: Path, label)] untuk drive selain drive sistem (removable & fixed). Windows: ctypes; Linux/mac: /media, /Volumes."""
+    out = []
+    try:
+        if os.name == "nt":
+            import ctypes
+            k = ctypes.windll.kernel32
+            k.SetErrorMode(1)                        # jangan munculkan dialog 'Disk tidak ada' untuk drive kosong
+            sysdrive = os.environ.get("SystemDrive", "C:").upper()[:2]
+            mask = k.GetLogicalDrives()
+            for i in range(26):
+                if not mask & (1 << i):
+                    continue
+                letter = chr(65 + i) + ":"
+                root = letter + "\\"
+                if letter == sysdrive or k.GetDriveTypeW(root) not in (2, 3):
+                    continue
+                buf = ctypes.create_unicode_buffer(261)
+                label = buf.value if k.GetVolumeInformationW(root, buf, 261, None, None, None, None, 0) else ""
+                if os.path.isdir(root):
+                    out.append((Path(root), letter + (f" {buf.value}" if buf.value else "")))
+        else:
+            for base in ("/media", "/run/media", "/Volumes", "/mnt"):
+                b = Path(base)
+                if not b.is_dir():
+                    continue
+                for d in sorted(b.iterdir()):
+                    subs = [x for x in d.iterdir() if x.is_dir()] if d.is_dir() and d.parent.name in ("media", "run") else []
+                    for r in (subs or [d]):
+                        if r.is_dir() and os.path.ismount(r):
+                            out.append((r, r.name))
+    except Exception as e:
+        print("drive:", e)
+    return out
+
+
+def has_exe_shallow(folder, depth=2):
+    """Cek cepat (maks. kedalaman 'depth') apakah folder berisi .exe, tanpa menelusuri seluruh isi."""
+    try:
+        base = len(Path(folder).parts)
+        for cur, dirs, files in os.walk(folder):
+            if len(Path(cur).parts) - base >= depth:
+                dirs[:] = []
+            if any(f.lower().endswith(".exe") and not EXE_BLACKLIST.search(Path(f).stem) for f in files):
+                return True
+    except OSError:
+        pass
+    return False
+
+
+def drive_game_roots(root):
+    """Folder di dalam satu drive yang kemungkinan berisi game. Hasilnya (daftar folder, apakah root drive dipindai langsung)."""
+    roots = []
+    try:
+        for name in DRIVE_DIRS:
+            d = root / name
+            if d.is_dir():
+                common = d / "steamapps" / "common"
+                roots.append(common if common.is_dir() else d)
+        common = root / "steamapps" / "common"
+        if common.is_dir():
+            roots.append(common)
+    except OSError:
+        pass
+    return roots
+
+
+def scan_drive_games(drives, steam_installs):
+    games, seen = [], set()
+    for root, label in drives:
+        letter = label.split()[0]
+        roots = drive_game_roots(root)
+        found = scan_folders([str(r) for r in roots], steam_installs) if roots else []
+        if not found:                      # tidak ada folder khusus: periksa folder level-1 di root drive
+            try:
+                for item in sorted(root.iterdir(), key=lambda p: p.name.lower()):
+                    if item.is_dir() and not DRIVE_SKIP.match(item.name) and has_exe_shallow(item):
+                        found += scan_folders([str(item.parent)], steam_installs, only=item.name)
+            except OSError:
+                pass
+        for g in found:
+            if g["id"] in seen:
+                continue
+            seen.add(g["id"])
+            g["drive"] = letter
+            games.append(g)
+    return games
+
+
 def resolve_art(g, steam):
     """Urutan prioritas: file buatan user di folder game > cache Steam lokal > hasil unduhan."""
     art = {"cover": None, "hero": None, "logo": None}
@@ -686,6 +784,9 @@ def scan_all(cfg):
         except OSError:
             pass
     games = steam_games + scan_folders(cfg["game_folders"], installs)
+    if cfg.get("auto_drives", True):
+        have = {g["id"] for g in games}
+        games += [g for g in scan_drive_games(external_drives(), installs) if g["id"] not in have]
     meta = read_json(META_PATH, {})
     stats = read_json(STATS_PATH, {})
     pt = steam_playtime(steam)
@@ -3028,39 +3129,68 @@ class Launcher:
                 sig += [x.name for x in (lib / "steamapps").glob("appmanifest_*.acf")]
         except Exception:
             pass
+        if self.cfg.get("auto_drives", True):
+            for root, label in external_drives():
+                sig.append("drive:" + label)
+                try:
+                    for r in drive_game_roots(root) or [root]:
+                        with os.scandir(r) as it:
+                            sig += [e.path for e in it if e.is_dir()]
+                except OSError:
+                    pass
         return tuple(sorted(sig))
+
+    def drive_labels(self):
+        return {label.split()[0]: label for _r, label in external_drives()} if self.cfg.get("auto_drives", True) else {}
 
     def start_watcher(self):
         def loop():
             last = self.folder_signature()
+            drives = self.drive_labels()
             pending = False
             while True:
-                time.sleep(10)
+                time.sleep(5)
                 try:
                     cur = self.folder_signature()
                     if cur != last:
-                        last, pending = cur, True          # ada perubahan; tunggu stabil (mis. selesai disalin)
+                        last, pending = cur, True          # ada perubahan; tunggu stabil (mis. selesai disalin / drive baru terbaca)
                     elif pending:
                         pending = False
-                        self._auto_q.put(scan_all(self.cfg))
+                        now = self.drive_labels()
+                        added = [now[k] for k in now if k not in drives]
+                        removed = [k for k in drives if k not in now]
+                        drives = now
+                        self._auto_q.put((scan_all(self.cfg), added, removed))
                 except Exception as e:
                     print("watch:", e)
         threading.Thread(target=loop, daemon=True).start()
 
     def apply_auto_scan(self):
         try:
-            data = self._auto_q.get_nowait()
+            data, added, removed = self._auto_q.get_nowait()
         except queue.Empty:
             return
-        old = {g["id"] for g in self.all_games}
+        old = {g["id"]: g for g in self.all_games}
         self.rescan(data=data)
+        ids = {g["id"] for g in self.all_games}
         new = [g for g in self.all_games if g["id"] not in old]
-        gone = len(old - {g["id"] for g in self.all_games})
-        if new:
+        gone = [g for gid, g in old.items() if gid not in ids]
+        for lab in added:                                   # drive baru dicolok
+            letter = lab.split()[0]
+            mine = [g for g in new if g.get("drive") == letter]
+            if mine:
+                names = ", ".join(g["display"] for g in mine[:2]) + (f" +{len(mine) - 2}" if len(mine) > 2 else "")
+                self.notify(f"{_('Drive')} {lab} · {len(mine)} {_('game ditemukan')} · {names}", "library", (60, 220, 130))
+            else:
+                self.notify(f"{_('Drive')} {lab} {_('terhubung, tidak ada game')}", "library", (120, 170, 255))
+        for letter in removed:                              # drive dilepas
+            n = sum(1 for g in gone if g.get("drive") == letter)
+            self.notify(f"{_('Drive')} {letter} {_('dilepas')}" + (f" · {n} {_('game disembunyikan')}" if n else ""), "library", (255, 150, 70))
+        if new and not added:
             names = ", ".join(g["display"] for g in new[:2]) + (f" +{len(new) - 2}" if len(new) > 2 else "")
             self.notify(f"{_('Game baru ditemukan')} · {names}", "library", (60, 220, 130))
-        elif gone:
-            self.notify(_("{} game dihapus dari daftar").format(gone), "library", (255, 150, 70))
+        elif gone and not removed:
+            self.notify(_("{} game dihapus dari daftar").format(len(gone)), "library", (255, 150, 70))
 
     # ---------------------------------------------------------------- cadangan
     def do_backup(self):
@@ -3099,7 +3229,7 @@ class Launcher:
             self.notify(_("Gagal memulihkan: {}").format(e))
 
     def _settings_i(self, key):
-        return {"backup": 13, "restore": 14}.get(key, 0)
+        return {"backup": 14, "restore": 15}.get(key, 0)
 
     # ---------------------------------------------------------------- aksi
     def play_selected(self):
@@ -3159,6 +3289,7 @@ class Launcher:
                 ("monitor", _("Mode layar"), lambda: _("Layar penuh") if self.cfg.get("fullscreen", True) else _("Jendela"), self.toggle_fullscreen),
                 ("sound", _("Suara navigasi"), lambda: on_off(self.cfg.get("ui_sounds", True)), self.toggle_sound),
                 ("image", _("Cari artwork otomatis"), lambda: on_off(self.cfg.get("auto_artwork", True)), self.toggle_art),
+                ("library", _("Baca game dari SSD/HDD/flashdisk"), lambda: on_off(self.cfg.get("auto_drives", True)), self.toggle_drives),
                 ("eye", _("Tampilkan game tersembunyi"), lambda: _("Ya") if self.cfg.get("show_hidden") else _("Tidak"), self.toggle_hidden),
                 ("rocket", _("Buka saat Windows menyala"), lambda: on_off(startup_link().exists()), self.toggle_startup),
                 ("gamepad", _("Panggil dari dalam game"), lambda: _("Tombol PS / Share+Options"), None),
@@ -3301,6 +3432,13 @@ class Launcher:
         self.save_cfg()
         if self.cfg["auto_artwork"]:
             self.fetcher.submit(self.all_games)
+
+    def toggle_drives(self):
+        self.cfg["auto_drives"] = not self.cfg.get("auto_drives", True)
+        self.save_cfg()
+        self.rescan()
+        self.notify(_("{} game ditemukan").format(len(self.all_games)))
+        self.open_menu("settings", keep_i=4)
 
     def toggle_hidden(self):
         self.cfg["show_hidden"] = not self.cfg.get("show_hidden", False)
