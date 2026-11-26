@@ -55,6 +55,138 @@ except Exception:  # pragma: no cover
     sdl_controller = None
 
 # ============================================================================
+# PENGGAMBARAN ANTI-ALIAS
+# pygame.draw.rect(border_radius) & circle bergerigi. Di sini sudut/lingkaran diganti versi halus
+# (disupersampel 4x lalu di-cache). Bagian lurus tetap digambar biasa, jadi hampir tanpa biaya.
+# ============================================================================
+_orig_rect = pygame.draw.rect
+_orig_circle = pygame.draw.circle
+_AA = {"on": True}
+_AA_MASK, _AA_COL = {}, {}
+
+
+def _white_alpha(surf):
+    surf.fill((255, 255, 255, 0), special_flags=pygame.BLEND_RGBA_MAX)     # RGB -> putih, alpha tetap
+    return surf
+
+
+def _corner_quads(r, width):
+    key = (r, width)
+    q = _AA_MASK.get(key)
+    if q is None:
+        S = 4
+        big = pygame.Surface((2 * r * S, 2 * r * S), pygame.SRCALPHA)
+        _orig_rect(big, (255, 255, 255, 255), big.get_rect(), border_radius=r * S)
+        if width:
+            inner = (2 * r - 2 * width) * S
+            _orig_rect(big, (0, 0, 0, 0), (width * S, width * S, inner, inner), border_radius=(r - width) * S)
+        small = _white_alpha(pygame.transform.smoothscale(big, (2 * r, 2 * r)))
+        q = [small.subsurface(rc).copy() for rc in ((0, 0, r, r), (r, 0, r, r), (0, r, r, r), (r, r, r, r))]
+        _AA_MASK[key] = q
+    return q
+
+
+def _tint(mask, color, tag):
+    key = (tag, color)
+    s_ = _AA_COL.get(key)
+    if s_ is None:
+        if len(_AA_COL) > 3000:
+            _AA_COL.clear()
+        s_ = mask.copy()
+        s_.fill(color, special_flags=pygame.BLEND_RGBA_MULT)
+        _AA_COL[key] = s_
+    return s_
+
+
+def _aa_rect(surface, color, rect, width=0, border_radius=0, *args, **kw):
+    if not _AA["on"] or args or kw or border_radius < 3:
+        return _orig_rect(surface, color, rect, width, border_radius, *args, **kw)
+    r = pygame.Rect(rect)
+    rad = min(int(border_radius), r.w // 2, r.h // 2)
+    col = pygame.Color(*color) if not isinstance(color, pygame.Color) else color
+    has_a = bool(surface.get_flags() & pygame.SRCALPHA)
+    if rad < 3 or (has_a and col.a == 0) or (width and width >= rad):
+        return _orig_rect(surface, color, rect, width, border_radius)
+    c4 = (col.r, col.g, col.b, col.a if has_a else 255)
+    q = _corner_quads(rad, width)
+    tl, tr, bl, br = (_tint(m, c4, (rad, width, i)) for i, m in enumerate(q))
+    if not width:
+        _orig_rect(surface, c4[:3] if not has_a else c4, (r.x + rad, r.y, r.w - 2 * rad, r.h))
+        if r.h - 2 * rad > 0:
+            _orig_rect(surface, c4[:3] if not has_a else c4, (r.x, r.y + rad, rad, r.h - 2 * rad))
+            _orig_rect(surface, c4[:3] if not has_a else c4, (r.right - rad, r.y + rad, rad, r.h - 2 * rad))
+    else:
+        cc = c4[:3] if not has_a else c4
+        _orig_rect(surface, cc, (r.x + rad, r.y, r.w - 2 * rad, width))
+        _orig_rect(surface, cc, (r.x + rad, r.bottom - width, r.w - 2 * rad, width))
+        if r.h - 2 * rad > 0:
+            _orig_rect(surface, cc, (r.x, r.y + rad, width, r.h - 2 * rad))
+            _orig_rect(surface, cc, (r.right - width, r.y + rad, width, r.h - 2 * rad))
+    surface.blit(tl, (r.x, r.y))
+    surface.blit(tr, (r.right - rad, r.y))
+    surface.blit(bl, (r.x, r.bottom - rad))
+    surface.blit(br, (r.right - rad, r.bottom - rad))
+    return r
+
+
+def _aa_circle(surface, color, center, radius, width=0, *args, **kw):
+    R = int(round(radius))
+    if not _AA["on"] or args or kw or R < 3:
+        return _orig_circle(surface, color, center, radius, width, *args, **kw)
+    col = pygame.Color(*color) if not isinstance(color, pygame.Color) else color
+    has_a = bool(surface.get_flags() & pygame.SRCALPHA)
+    if (has_a and col.a == 0) or (width and width >= R):
+        return _orig_circle(surface, color, center, radius, width)
+    key = ("c", R, width)
+    m = _AA_MASK.get(key)
+    if m is None:
+        S = 4
+        big = pygame.Surface((2 * R * S, 2 * R * S), pygame.SRCALPHA)
+        _orig_circle(big, (255, 255, 255, 255), (R * S, R * S), R * S)
+        if width:
+            _orig_circle(big, (0, 0, 0, 0), (R * S, R * S), (R - width) * S)
+        m = _white_alpha(pygame.transform.smoothscale(big, (2 * R, 2 * R)))
+        _AA_MASK[key] = m
+    c4 = (col.r, col.g, col.b, col.a if has_a else 255)
+    surface.blit(_tint(m, c4, ("c", R, width)), (int(center[0]) - R, int(center[1]) - R))
+    return pygame.Rect(int(center[0]) - R, int(center[1]) - R, 2 * R, 2 * R)
+
+
+pygame.draw.rect = _aa_rect
+pygame.draw.circle = _aa_circle
+
+_NOISE = []
+
+
+def dither(surf, amp_mask=3):
+    """Noise sangat halus (0..3 dari 255) pada permukaan RGB agar gradasi tidak berpita (banding)."""
+    if not _NOISE:
+        raw = bytes(b & amp_mask for b in os.urandom(192 * 192 * 3))
+        _NOISE.append(pygame.image.frombuffer(raw, (192, 192), "RGB").convert())
+    tile = _NOISE[0]
+    w, h = surf.get_size()
+    for y in range(0, h, 192):
+        for x in range(0, w, 192):
+            surf.blit(tile, (x, y), special_flags=pygame.BLEND_RGB_ADD)
+    return surf
+
+
+def radial_glow(size, center, radius, rgb, peak):
+    """Cahaya radial lembut (alpha menurun halus ke tepi), dibuat kecil lalu diperbesar = tanpa tepi tegas."""
+    w, h = size
+    k = 6
+    sw, sh = max(8, w // k), max(8, h // k)
+    layer = pygame.Surface((sw, sh), pygame.SRCALPHA)
+    cx, cy, r = int(center[0] / k), int(center[1] / k), max(2, int(radius / k))
+    steps = 48
+    for i in range(steps, 0, -1):
+        a = int(peak * (1 - i / steps) ** 1.6)
+        if a > 0:
+            _orig_circle(layer, (*rgb, a), (cx, cy), max(1, int(r * i / steps)))
+    return pygame.transform.smoothscale(layer, (w, h))
+
+
+# ============================================================================
 # KONFIGURASI & PENYIMPANAN
 # ============================================================================
 DEFAULT_CONFIG = {
@@ -1424,6 +1556,7 @@ def icon(name, size, color=(255, 255, 255)):
     key = (name, size, color)
     if key in _icon_cache:
         return _icon_cache[key]
+    _AA["on"] = False
     S = size * 4
     s = pygame.Surface((S, S), pygame.SRCALPHA)
     u = S / 24.0
@@ -1602,6 +1735,7 @@ def icon(name, size, color=(255, 255, 255)):
         line((10, 17.5), (19.5, 6.5), 2.6)
     img = pygame.transform.smoothscale(s, (size, size))
     _icon_cache[key] = img
+    _AA["on"] = True
     return img
 
 
@@ -1769,6 +1903,7 @@ class Launcher:
         self.toast = None
         self.axis_state = {}
         self.t0 = time.time()
+        self.dt = 1 / 60
         self.toast_q = []              # antrean toast (mis. beberapa trofi sekaligus)
         self._tro_seen = {}            # id game -> set trofi yang sudah diketahui
         self._tro_t = 0.0
@@ -1961,6 +2096,7 @@ class Launcher:
             k = (now - f0) / dur
             if k >= 1:
                 break
+            self.dt = max(0.001, min(0.05, now - last))
             last = now
             pygame.event.pump()
             ease_o = 1 - (1 - k) ** 3                          # keluar: cepat lalu melambat
@@ -1970,7 +2106,7 @@ class Launcher:
             # layar loading: membesar ke arah logo sambil memudar
             z = 1.0 + 0.18 * ease_o
             sw, sh = int(W * z), int(H * z)
-            layer = pygame.transform.scale(snap, (sw, sh))
+            layer = pygame.transform.smoothscale(snap, (sw, sh))
             ox = int(cx - (cx * z))
             oy = int(cy - (cy * z))
             layer.set_alpha(int(255 * (1 - ease_i) ** 1.3))
@@ -2285,6 +2421,10 @@ class Launcher:
         if self.bg_for == gid:
             self.bg_for = None
 
+    def damp(self, rate):
+        """Faktor pelunakan bebas-frame-rate: setara lerp(x, target, k) tetapi sama di 60/144/240 Hz."""
+        return 1 - math.exp(-self.dt * rate)
+
     @property
     def sel(self):
         return self.games[self.index] if 0 <= self.index < len(self.games) else None
@@ -2429,13 +2569,12 @@ class Launcher:
         c1.hsva = (h, 60, 62 if not big else 40, 100)
         c2.hsva = ((h + 45) % 360, 80, 16 if not big else 8, 100)
         w, hh = size
-        step = 2 if big else 1
-        for y in range(0, hh, step):
+        for y in range(hh):
             t = y / hh
-            pygame.draw.rect(surf, [int(lerp(c1[i], c2[i], t)) for i in range(3)], (0, y, w, step))
-        glow = pygame.Surface(size, pygame.SRCALPHA)
-        pygame.draw.circle(glow, (*c1[:3], 60), (int(w * 0.8), int(hh * 0.25)), int(min(w, hh) * 0.6))
-        surf.blit(glow, (0, 0))
+            _orig_rect(surf, [int(lerp(c1[i], c2[i], t)) for i in range(3)], (0, y, w, 1))
+        surf.blit(radial_glow(size, (w * 0.8, hh * 0.25), min(w, hh) * 0.62, tuple(c1[:3]), 70), (0, 0))
+        if big:
+            dither(surf)
         if not big:
             words = re.findall(r"[A-Za-z0-9]+", clean_title(g["display"]))
             ini = "".join(w[0] for w in words[:2]).upper() or "?"
@@ -2494,13 +2633,15 @@ class Launcher:
     def make_vignette(self):
         W, H = self.W, self.H
         v = pygame.Surface((W, H), pygame.SRCALPHA)
-        for x in range(0, W, 4):
+        for x in range(0, int(W * 0.55) + 1):
             a = int(150 * max(0.0, 1 - x / (W * 0.55)) ** 1.8)
-            pygame.draw.rect(v, (*BG_DARK, a), (x, 0, 4, H))
+            if a:
+                _orig_rect(v, (*BG_DARK, a), (x, 0, 1, H))
         bottom = pygame.Surface((W, H), pygame.SRCALPHA)
-        for y in range(0, H, 3):
+        for y in range(int(H * 0.52), H):
             a = int(215 * max(0.0, (y / H - 0.52) / 0.48) ** 1.4)
-            pygame.draw.rect(bottom, (*BG_DARK, a), (0, y, W, 3))
+            if a:
+                _orig_rect(bottom, (*BG_DARK, a), (0, y, W, 1))
         v.blit(bottom, (0, 0))
         top = pygame.Surface((W, int(H * 0.36)), pygame.SRCALPHA)
         for y in range(top.get_height()):
@@ -3704,6 +3845,7 @@ class Launcher:
                        for x in range(0, W + 8, 8)]
                 pygame.draw.aalines(waves, (140, 190, 255, max(2, int(a * (1 - t / 10)))), False, pts)
         img.blit(waves, (0, 0))
+        dither(img)
         self.cache[key] = img
         return img
 
@@ -3715,7 +3857,7 @@ class Launcher:
             self.bg_for = gid
             self.bg_fade = 0.0
         self.screen.fill(BG_DARK)
-        self.bg_fade = min(1.0, self.bg_fade + 0.07)
+        self.bg_fade = min(1.0, self.bg_fade + self.dt / 0.22)
         dx = int(math.sin((time.time() - self.t0) * 0.08) * 12 * self.s)
         if self.bg_prev is not None and self.bg_fade < 1:
             self.screen.blit(self.bg_prev, (dx, 0))
@@ -3805,13 +3947,19 @@ class Launcher:
         step = self.tile + self.gap
         big = self.tile_sel - self.tile
         anchor = self.left + int(70 * s)
-        self.scroll = lerp(self.scroll, self.index * step, 0.22)
+        tgt = self.index * step
+        self.scroll = lerp(self.scroll, tgt, self.damp(15))
+        if abs(self.scroll - tgt) < 0.4:
+            self.scroll = tgt
         x0 = anchor - self.scroll
         sel_rect = None
         n = len(self.games)
         for i in range(n + 1):
             cur = self.scales.get(i, 1.0)
-            cur = lerp(cur, self.tile_sel / self.tile if i == self.index else 1.0, 0.28)
+            want_k = self.tile_sel / self.tile if i == self.index else 1.0
+            cur = lerp(cur, want_k, self.damp(20))
+            if abs(cur - want_k) < 0.002:
+                cur = want_k
             self.scales[i] = cur
             x = x0 + i * step + (big if i > self.index else 0)
             px = int(self.tile * cur)
@@ -4188,13 +4336,22 @@ class Launcher:
 
     # ---------- overlay ----------
     def dim(self, a=170):
-        d = pygame.Surface((self.W, self.H), pygame.SRCALPHA)
-        d.fill((0, 0, 0, a))
+        d = getattr(self, "_dim_surf", None)
+        if d is None or d.get_size() != (self.W, self.H):
+            d = self._dim_surf = pygame.Surface((self.W, self.H)).convert()
+            d.fill((0, 0, 0))
+        d.set_alpha(max(0, min(255, int(a))))
         self.screen.blit(d, (0, 0))
+
+    def ov_ease(self, ov, dur=0.24):
+        """Animasi buka overlay: 0->1 dengan ease-out kubik (dihitung dari saat overlay pertama digambar)."""
+        t0 = ov.setdefault("t0", time.time())
+        return 1 - (1 - max(0.0, min(1.0, (time.time() - t0) / dur))) ** 3
 
     def draw_menu(self, ov):
         s = self.s
-        self.dim(150)
+        e = self.ov_ease(ov)
+        self.dim(150 * e)
         w = int(720 * s)
         row_h = int(76 * s)
         head_h = int(110 * s)
@@ -4250,7 +4407,8 @@ class Launcher:
         if start + fit < len(items):
             by = h - int(18 * s)
             pygame.draw.polygon(surf, DIM, [(w // 2 - int(10 * s), by), (w // 2 + int(10 * s), by), (w // 2, by + int(10 * s))])
-        self.screen.blit(surf, panel)
+        surf.set_alpha(int(255 * e))
+        self.screen.blit(surf, (panel.x, panel.y + int((1 - e) * 28 * s)))
         self.draw_hints([("Enter / A", _("Pilih")), ("Esc / B", _("Kembali"))], right=panel.right - int(10 * s), y=panel.bottom + int(18 * s))
 
     def draw_input(self, ov):
@@ -4329,7 +4487,7 @@ class Launcher:
         sel_row = ov["i"] // cols
         vis_rows = max(1, (self.H - top - int(80 * s)) // row_h)
         target = max(0, sel_row - vis_rows + 1) * row_h
-        ov["scroll"] = lerp(ov.get("scroll", 0.0), target, 0.25)
+        ov["scroll"] = lerp(ov.get("scroll", 0.0), target, self.damp(17))
         ov["rects"] = []
         clip = pygame.Rect(0, top - int(16 * s), self.W, self.H - top)
         self.screen.set_clip(clip)
@@ -4439,6 +4597,7 @@ class Launcher:
                         self.summon()
             except queue.Empty:
                 pass
+            self.dt = max(0.001, min(0.05, self.clock.get_time() / 1000.0)) if self.clock.get_time() else self.dt
             self.poll_pads()
             self.poll_trophies()
             self.apply_auto_scan()
