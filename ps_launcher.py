@@ -25,7 +25,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 # pythonw.exe tidak punya konsol: arahkan output ke file agar tidak crash
@@ -205,6 +205,20 @@ EN = {
     "Daya": "Power", "Mode tidur": "Sleep", "Mulai ulang PC": "Restart PC", "Matikan PC": "Shut down PC",
     "Yakin?": "Are you sure?", "Ya, lanjutkan": "Yes, continue", "Batal": "Cancel",
     "Semua pekerjaan yang belum disimpan akan hilang": "Any unsaved work will be lost",
+    "Lanjutkan": "Continue", "Sesi terpanjang": "Longest session", "Belum ada riwayat 7 hari": "No history for the last 7 days",
+    "Statistik bermain": "Play statistics", "7 hari terakhir": "Last 7 days", "Rata-rata per hari": "Average per day",
+    "{} hari aktif": "{} active days", "14 hari terakhir": "Last 14 days",
+    "Riwayat harian mulai tercatat dari sekarang": "Daily history starts being recorded from now",
+    "Paling sering dimainkan": "Most played", "Belum ada game yang dimainkan": "No games played yet",
+    "Filter": "Filter", "Urut": "Sort", "Nama": "Name", "Terakhir dimainkan": "Last played", "Waktu bermain": "Play time",
+    "Ukuran": "Size", "Semua": "All", "Favorit": "Favorites", "Belum dimainkan": "Unplayed", "Tamat": "Completed",
+    "Trofi terbuka": "Trophy unlocked", "Game baru ditemukan": "New game found", "{} game dihapus dari daftar": "{} games removed from the list",
+    "Cadangan dibuat": "Backup created", "Gagal membuat cadangan: {}": "Backup failed: {}", "Belum ada cadangan": "No backups yet",
+    "Ya, pulihkan": "Yes, restore", "Pulihkan cadangan?": "Restore backup?",
+    "Favorit, status, koleksi & waktu main akan diganti dengan isi cadangan": "Favorites, status, collections & play time will be replaced by the backup",
+    "Cadangan dipulihkan": "Backup restored", "Gagal memulihkan: {}": "Restore failed: {}",
+    "Cadangkan pengaturan": "Back up settings", "Pulihkan dari cadangan": "Restore from backup", "Buka folder cadangan": "Open backup folder",
+    "Belum ada": "None yet", "L1 / Shift+Tab": "L1 / Shift+Tab", "R1 / Tab": "R1 / Tab",
 }
 
 
@@ -556,6 +570,7 @@ def scan_all(cfg):
         steam_pt = pt.get(str(g.get("appid")), (0, 0)) if g["source"] == "Steam" else (0, 0)
         g["playtime"] = int(st.get("playtime", 0)) + steam_pt[0] * 60  # detik
         g["last"] = max(float(st.get("last", 0)), steam_pt[1])
+        g["best"] = int(st.get("best", 0))
         g["developer"] = m.get("developer")
         g["genre"] = m.get("genre")
         g["display"] = m.get("name") or g["title"]
@@ -818,7 +833,12 @@ def folder_size(folder: Path):
     return total
 
 
-def add_stat(gid, seconds=0, touch=True):
+def day_key(ts=None):
+    return datetime.fromtimestamp(ts or time.time()).strftime("%Y-%m-%d")
+
+
+def add_stat(gid, seconds=0, touch=True, count=True):
+    """Catat waktu main. count=False: hanya riwayat harian (playtime game Steam dihitung Steam sendiri)."""
     with _lock:
         stats = read_json(STATS_PATH, {})
         st = stats.get(gid, {})
@@ -826,9 +846,112 @@ def add_stat(gid, seconds=0, touch=True):
             st = {"last": st}
         if touch:
             st["last"] = time.time()
-        st["playtime"] = int(st.get("playtime", 0)) + int(seconds)
+        if count:
+            st["playtime"] = int(st.get("playtime", 0)) + int(seconds)
+        else:
+            st.setdefault("playtime", int(st.get("playtime", 0)))
+        if seconds > 0:
+            days = st.get("days") if isinstance(st.get("days"), dict) else {}
+            k = day_key()
+            days[k] = int(days.get(k, 0)) + int(seconds)
+            if len(days) > 120:
+                for old in sorted(days)[:len(days) - 120]:
+                    days.pop(old, None)
+            st["days"] = days
         stats[gid] = st
         write_json(STATS_PATH, stats)
+
+
+def add_session(gid, dur):
+    """Simpan sesi terpanjang & jumlah sesi per game."""
+    with _lock:
+        stats = read_json(STATS_PATH, {})
+        st = stats.get(gid, {})
+        if isinstance(st, (int, float)):
+            st = {"last": st}
+        st["best"] = max(int(st.get("best", 0)), int(dur))
+        st["sessions"] = int(st.get("sessions", 0)) + 1
+        stats[gid] = st
+        write_json(STATS_PATH, stats)
+
+
+_STATS_MEMO = {"t": 0.0, "d": {}}
+
+
+def stats_all():
+    """recent.json dengan memo 2 dtk (aman dipanggil tiap frame)."""
+    now = time.time()
+    if now - _STATS_MEMO["t"] > 2:
+        d = read_json(STATS_PATH, None)
+        if isinstance(d, dict):
+            _STATS_MEMO["d"] = d
+        _STATS_MEMO["t"] = now
+    return _STATS_MEMO["d"]
+
+
+def best_of(gid):
+    st = stats_all().get(gid)
+    return int(st.get("best", 0)) if isinstance(st, dict) else 0
+
+
+def days_series(n, gid=None):
+    """[(date, detik)] n hari terakhir (terlama -> hari ini), untuk satu game atau semua game."""
+    st = stats_all()
+    out = []
+    today = datetime.now().date()
+    for i in range(n - 1, -1, -1):
+        d = today - timedelta(days=i)
+        k = d.strftime("%Y-%m-%d")
+        if gid is not None:
+            v = int((st.get(gid) or {}).get("days", {}).get(k, 0)) if isinstance(st.get(gid), dict) else 0
+        else:
+            v = sum(int(x.get("days", {}).get(k, 0)) for x in st.values() if isinstance(x, dict))
+        out.append((d, v))
+    return out
+
+
+# ---------------------------------------------------------------- cadangan
+BACKUP_DIR = SCRIPT_DIR / "backups"
+BACKUP_FILES = [("config.json", CONFIG_PATH), ("recent.json", STATS_PATH), ("meta.json", META_PATH)]
+
+
+def make_backup(auto=False):
+    """Zip berisi config.json (favorit/status/koleksi), recent.json (waktu main), meta.json. Mengembalikan path."""
+    import zipfile
+    BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d" if auto else "%Y%m%d-%H%M%S")
+    path = BACKUP_DIR / (f"auto-{stamp}.zip" if auto else f"manual-{stamp}.zip")
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, src in BACKUP_FILES:
+            if Path(src).exists():
+                z.write(src, name)
+    for prefix, keep in (("auto-", 7), ("manual-", 20)):          # rapikan cadangan lama
+        olds = sorted(BACKUP_DIR.glob(prefix + "*.zip"), reverse=True)[keep:]
+        for o in olds:
+            try:
+                o.unlink()
+            except OSError:
+                pass
+    return path
+
+
+def list_backups():
+    if not BACKUP_DIR.exists():
+        return []
+    return sorted(BACKUP_DIR.glob("*.zip"), key=lambda p: p.stat().st_mtime, reverse=True)
+
+
+def restore_backup(path):
+    import zipfile
+    with zipfile.ZipFile(path) as z:
+        names = set(z.namelist())
+        for name, dst in BACKUP_FILES:
+            if name in names:
+                data = z.read(name)
+                json.loads(data.decode("utf-8"))             # pastikan JSON valid sebelum menimpa
+                tmp = Path(str(dst) + ".restore")
+                tmp.write_bytes(data)
+                os.replace(tmp, dst)
 
 
 def shot_dirname(title):
@@ -926,10 +1049,13 @@ class PlayTracker:
                         add_stat(g["id"], delta)
                     elif g["id"] in cur:
                         g["last"] = now
+                        add_stat(g["id"], delta, touch=False, count=False)   # riwayat harian saja
                 for gid in cur - self.running:
                     self.started[gid] = now
                 for gid in self.running - cur:
-                    if now - self.started.pop(gid, now) > 20:
+                    dur = now - self.started.pop(gid, now)
+                    if dur > 20:
+                        add_session(gid, dur)
                         self.stopped.put(gid)
                 self.running = cur
             except Exception as e:
@@ -1643,7 +1769,12 @@ class Launcher:
         self.toast = None
         self.axis_state = {}
         self.t0 = time.time()
+        self.toast_q = []              # antrean toast (mis. beberapa trofi sekaligus)
+        self._tro_seen = {}            # id game -> set trofi yang sudah diketahui
+        self._tro_t = 0.0
+        self._auto_q = queue.Queue()   # hasil pindai otomatis dari thread pemantau folder
         self.boot()
+        self.start_watcher()
 
     # ---------------------------------------------------------------- setup
     def open_window(self):
@@ -1746,6 +1877,11 @@ class Launcher:
         result = {}
 
         def work():
+            try:
+                if not (BACKUP_DIR / f"auto-{datetime.now():%Y%m%d}.zip").exists():
+                    make_backup(auto=True)                  # cadangan otomatis harian
+            except Exception as e:
+                print("backup:", e)
             try:
                 result["data"] = scan_all(self.cfg)
                 games, steam = result["data"]
@@ -2677,6 +2813,133 @@ class Launcher:
     def notify(self, msg, icon_name=None, color=(120, 185, 255)):
         self.toast = (msg, time.time(), icon_name, color)
 
+    def queue_toast(self, msg, icon_name, color):
+        self.toast_q.append((msg, icon_name, color))
+
+    def pump_toasts(self):
+        """Tampilkan toast antrean satu per satu setelah toast sebelumnya selesai."""
+        if self.toast_q and (not self.toast or time.time() - self.toast[1] >= 3.6):
+            msg, ic, col = self.toast_q.pop(0)
+            self.notify(msg, ic, col)
+            self.sounds.play("select")
+
+    # ---------------------------------------------------------------- trofi baru
+    def check_trophies(self, g):
+        """Bandingkan trofi terbuka dengan yang sudah diketahui; trofi baru -> toast. Panggilan pertama hanya mencatat."""
+        a = ach_for(self.steam, g.get("appid"), max_age=0)
+        if not a:
+            return
+        cur = {x["api"]: x for x in a["items"] if x["got"]}
+        seen = self._tro_seen.get(g["id"])
+        self._tro_seen[g["id"]] = set(cur)
+        if seen is None:
+            return
+        for api in sorted(set(cur) - seen, key=lambda k: cur[k].get("time", 0)):
+            x = cur[api]
+            tt = tier_of(x.get("pct"))
+            col = TIERS[tt][1] if tt is not None else (255, 205, 70)
+            self.queue_toast(f"{_('Trofi terbuka')} · {ach_text(x['name'])}", "trophy", col)
+
+    def poll_trophies(self):
+        now = time.time()
+        if now - self._tro_t < 12 or not self.tracker.running:
+            return
+        self._tro_t = now
+        for gid in list(self.tracker.running):
+            g = next((x for x in self.all_games if x["id"] == gid), None)
+            if g and g.get("appid"):
+                try:
+                    self.check_trophies(g)
+                except Exception as e:
+                    print("trofi:", e)
+
+    # ---------------------------------------------------------------- pindai otomatis
+    def folder_signature(self):
+        sig = []
+        for f in self.cfg.get("game_folders", []):
+            try:
+                with os.scandir(f) as it:
+                    sig += [e.path for e in it if e.is_dir()]
+            except OSError:
+                pass
+        try:
+            for lib in steam_libraries(self.steam):
+                sig += [x.name for x in (lib / "steamapps").glob("appmanifest_*.acf")]
+        except Exception:
+            pass
+        return tuple(sorted(sig))
+
+    def start_watcher(self):
+        def loop():
+            last = self.folder_signature()
+            pending = False
+            while True:
+                time.sleep(10)
+                try:
+                    cur = self.folder_signature()
+                    if cur != last:
+                        last, pending = cur, True          # ada perubahan; tunggu stabil (mis. selesai disalin)
+                    elif pending:
+                        pending = False
+                        self._auto_q.put(scan_all(self.cfg))
+                except Exception as e:
+                    print("watch:", e)
+        threading.Thread(target=loop, daemon=True).start()
+
+    def apply_auto_scan(self):
+        try:
+            data = self._auto_q.get_nowait()
+        except queue.Empty:
+            return
+        old = {g["id"] for g in self.all_games}
+        self.rescan(data=data)
+        new = [g for g in self.all_games if g["id"] not in old]
+        gone = len(old - {g["id"] for g in self.all_games})
+        if new:
+            names = ", ".join(g["display"] for g in new[:2]) + (f" +{len(new) - 2}" if len(new) > 2 else "")
+            self.notify(f"{_('Game baru ditemukan')} · {names}", "library", (60, 220, 130))
+        elif gone:
+            self.notify(_("{} game dihapus dari daftar").format(gone), "library", (255, 150, 70))
+
+    # ---------------------------------------------------------------- cadangan
+    def do_backup(self):
+        try:
+            path = make_backup()
+            self.notify(_("Cadangan dibuat") + f" · {path.name}", "check", (60, 220, 130))
+        except Exception as e:
+            self.notify(_("Gagal membuat cadangan: {}").format(e))
+        self.open_menu("settings", keep_i=self._settings_i("backup"))
+
+    def ask_restore(self):
+        bs = list_backups()
+        if not bs:
+            self.notify(_("Belum ada cadangan"))
+            return
+        b = bs[0]
+        when = datetime.fromtimestamp(b.stat().st_mtime).strftime("%d %b %Y %H:%M")
+        items = [("check", _("Ya, pulihkan"), None, lambda: self.do_restore(b)),
+                 ("exit", _("Batal"), None, lambda: self.open_menu("settings", keep_i=self._settings_i("restore")))]
+        self.overlay = {"type": "menu", "title": _("Pulihkan cadangan?") + f" {when}", "icon": "refresh", "items": items, "i": 1,
+                        "note": _("Favorit, status, koleksi & waktu main akan diganti dengan isi cadangan")}
+
+    def do_restore(self, path):
+        try:
+            make_backup()                                   # simpan kondisi sekarang dulu, jaga-jaga
+            restore_backup(path)
+            self.cfg.clear()
+            self.cfg.update(load_config())
+            LANG["code"] = self.cfg.get("language", "id")
+            _STATS_MEMO["t"] = 0.0
+            self.rescan(force_art=False)
+            self.close_overlay()
+            self.notify(_("Cadangan dipulihkan"), "check", (60, 220, 130))
+        except Exception as e:
+            self.close_overlay()
+            self.notify(_("Gagal memulihkan: {}").format(e))
+
+    def _settings_i(self, key):
+        return {"backup": 13, "restore": 14}.get(key, 0)
+
     # ---------------------------------------------------------------- aksi
     def play_selected(self):
         g = self.sel
@@ -2744,6 +3007,9 @@ class Launcher:
                 ("refresh", _("Scan ulang game"), None, lambda: (self.rescan(), self.notify(_("{} game ditemukan").format(len(self.all_games))))),
                 ("image", _("Unduh ulang semua artwork"), None, self.redownload_all),
                 ("folder", _("Buka folder game"), None, self.open_game_folder),
+                ("file", _("Cadangkan pengaturan"), lambda: (lambda b: datetime.fromtimestamp(b[0].stat().st_mtime).strftime("%d %b %H:%M") if b else _("Belum ada"))(list_backups()), self.do_backup),
+                ("refresh", _("Pulihkan dari cadangan"), None, self.ask_restore),
+                ("folder", _("Buka folder cadangan"), None, lambda: (BACKUP_DIR.mkdir(exist_ok=True), open_path(BACKUP_DIR))),
                 ("file", _("Edit config.json"), None, lambda: open_path(CONFIG_PATH)),
                 ("exit", _("Keluar dari launcher"), None, self.quit),
             ]
@@ -2751,12 +3017,15 @@ class Launcher:
         elif kind == "panel":
             self.refresh_storage(force=True)
             self.overlay = {"type": "panel", "t0": time.time(), "rects": []}
+        elif kind == "stats":
+            self.overlay = {"type": "stats", "t0": time.time()}
         elif kind == "profile":
             total = sum(x["playtime"] for x in self.all_games)
             most = max(self.all_games, key=lambda x: x["playtime"], default=None)
             recent = max(self.all_games, key=lambda x: x["last"], default=None)
             items = [
                 ("gamepad", _("Jumlah game"), lambda: str(len(self.all_games)), None),
+                ("clock", _("Statistik bermain"), None, lambda: self.open_menu("stats")),
                 ("clock", _("Total waktu bermain"), lambda: human_time(total), None),
                 ("play", _("Paling sering dimainkan"), lambda: most["display"] if most and most["playtime"] else "-", None),
                 ("check", _("Terakhir dimainkan"), lambda: recent["display"] if recent and recent["last"] else "-", None),
@@ -2766,7 +3035,7 @@ class Launcher:
                 ("store", _("Buka Steam"), None, lambda: open_path("steam://open/games")),
                 ("exit", _("Keluar dari launcher"), None, self.quit),
             ]
-            self.overlay = {"type": "menu", "title": self.player_name(), "icon": "avatar", "items": items, "i": keep_i or 4}
+            self.overlay = {"type": "menu", "title": self.player_name(), "icon": "avatar", "items": items, "i": keep_i or 5}
         elif kind == "power":
             items = [
                 ("moon", _("Mode tidur"), None, lambda: self.confirm_power("sleep")),
@@ -2795,7 +3064,8 @@ class Launcher:
             items.append(("info", _("Info"), lambda: f"{g['source']} · ID {g.get('appid') or '-'}", None))
             self.overlay = {"type": "menu", "title": g["display"], "icon": "dots", "items": items, "i": keep_i}
         elif kind in ("library", "search"):
-            self.overlay = {"type": "grid", "mode": kind, "query": "", "i": 0, "scroll": 0.0}
+            self.overlay = {"type": "grid", "mode": kind, "query": "", "i": 0, "scroll": 0.0,
+                            "sort": int(self.cfg.get("grid_sort", 0)) % len(self.SORTS), "filt": 0, "chips": []}
             if kind == "search":
                 pygame.key.start_text_input()
 
@@ -3057,6 +3327,9 @@ class Launcher:
                 else:
                     self.open_menu("options")
 
+    SORTS = ["Nama", "Terakhir dimainkan", "Waktu bermain", "Ukuran"]
+    FILTERS = ["Semua", "Favorit", "Steam", "Folder", "Belum dimainkan", "Tamat"]
+
     def grid_games(self):
         ov = self.overlay
         q = norm(ov.get("query", ""))
@@ -3064,7 +3337,39 @@ class Launcher:
         games = [g for g in self.all_games if show_hidden or not g["hidden"] or ov["mode"] == "library"]
         if q:
             games = [g for g in games if q in norm(g["display"]) or q in norm(g["title"])]
-        return sorted(games, key=lambda g: g["display"].lower())
+        f = self.FILTERS[ov.get("filt", 0)]
+        if f == "Favorit":
+            fav = set(self.cfg.get("favorites", []))
+            games = [g for g in games if g["id"] in fav]
+        elif f in ("Steam", "Folder"):
+            games = [g for g in games if g["source"] == f]
+        elif f == "Belum dimainkan":
+            games = [g for g in games if not g["last"] and not g["playtime"]]
+        elif f == "Tamat":
+            st = self.cfg.get("status", {})
+            games = [g for g in games if st.get(g["id"]) == "done"]
+        mode = ov.get("sort", 0)
+        name = lambda g: g["display"].lower()
+        if mode == 1:
+            return sorted(games, key=lambda g: (-g["last"], name(g)))
+        if mode == 2:
+            return sorted(games, key=lambda g: (-g["playtime"], name(g)))
+        if mode == 3:
+            return sorted(games, key=lambda g: (-(g.get("size") or 0), name(g)))
+        return sorted(games, key=name)
+
+    def cycle_grid(self, what):
+        ov = self.overlay
+        if not ov or ov.get("type") != "grid":
+            return
+        if what == "sort":
+            ov["sort"] = (ov["sort"] + 1) % len(self.SORTS)
+            self.cfg["grid_sort"] = ov["sort"]
+            self.save_cfg()
+        else:
+            ov["filt"] = (ov["filt"] + 1) % len(self.FILTERS)
+        ov["i"], ov["scroll"] = 0, 0.0
+        self.sounds.play("move")
 
     def nav_overlay(self, d):
         ov = self.overlay
@@ -3075,17 +3380,17 @@ class Launcher:
                     self.save_cfg()
                     self.close_overlay()
                     self.notify(_("Nama disimpan"))
-                    self.open_menu("profile", keep_i=6)
+                    self.open_menu("profile", keep_i=7)
                 else:
                     self.save_key(ov["value"])
             elif d == "back":
                 self.close_overlay()
                 if ov.get("kind") == "name":
-                    self.open_menu("profile", keep_i=6)
+                    self.open_menu("profile", keep_i=7)
                 else:
                     self.open_menu("settings", keep_i=8)
             return
-        if ov["type"] == "panel":
+        if ov["type"] in ("panel", "stats"):
             if d in ("back", "ok"):
                 self.sounds.play("back")
                 self.close_overlay()
@@ -3093,6 +3398,9 @@ class Launcher:
         if d == "back":
             self.sounds.play("back")
             self.close_overlay()
+            return
+        if ov["type"] == "grid" and d in ("l1", "r1"):
+            self.cycle_grid("sort" if d == "l1" else "filter")
             return
         if ov["type"] == "menu":
             items = ov["items"]
@@ -3306,6 +3614,10 @@ class Launcher:
     def click(self, pos):
         ov = self.overlay
         if ov:
+            for what, r in ov.get("chips", []):
+                if r.collidepoint(pos):
+                    self.cycle_grid(what)
+                    return
             for i, r in ov.get("rects", []):
                 if r.collidepoint(pos):
                     if ov["type"] == "menu":
@@ -3586,7 +3898,7 @@ class Launcher:
         more = pygame.Rect(play.right + int(20 * s), y, bh, bh)
         in_actions = self.zone == "actions" and not self.overlay
         is_running = g["id"] in self.tracker.running
-        self.round_button(play, in_actions and self.action_index == 0, label=_("Kembali ke game") if is_running else _("Mainkan"))
+        self.round_button(play, in_actions and self.action_index == 0, label=_("Kembali ke game") if is_running else (_("Lanjutkan") if g["last"] else _("Mainkan")))
         self.round_button(more, in_actions and self.action_index == 1, ic="dots")
         self.hit += [("action", 0, play), ("action", 1, more)]
         # pil info kanan
@@ -3648,8 +3960,39 @@ class Launcher:
                     card.blit(l, (int(24 * s) + (cx - int(62 * s)), int(62 * s)))
                     card.blit(t, (int(24 * s) + (cx - int(62 * s)), int(88 * s)))
                     cx += int(240 * s)
+            if head == _("Aktivitas"):
+                self.draw_activity_extra(card, g, cw, ch)
             self.screen.blit(card, (x, y))
             x += cw + int(28 * s)
+
+    def draw_activity_extra(self, card, g, cw, ch):
+        """Sesi terpanjang (kanan atas) + grafik batang 7 hari terakhir."""
+        s = self.s
+        px = int(24 * s)
+        best = best_of(g["id"])
+        if best:
+            bt = self.text("small", _("Sesi terpanjang") + " " + human_time(best), DIM)
+            card.blit(bt, (cw - px - bt.get_width(), int(26 * s)))
+        series = days_series(7, g["id"])
+        mx = max((v for _d, v in series), default=0)
+        n = len(series)
+        gap = int(10 * s)
+        bw = (cw - px * 2 - gap * (n - 1)) // n
+        base = ch - int(44 * s)
+        top_h = int(46 * s)
+        for i, (d, v) in enumerate(series):
+            bx = px + i * (bw + gap)
+            h = max(int(4 * s), int(top_h * v / mx)) if mx and v else int(4 * s)
+            col = (110, 170, 255) if v else (60, 66, 86)
+            if i == n - 1 and v:
+                col = (150, 205, 255)
+            pygame.draw.rect(card, col, (bx, base - h, bw, h), border_radius=max(2, int(4 * s)))
+            lab = self.text("small", "SSRKJSM"[d.weekday()] if LANG["code"] == "id" else "MTWTFSS"[d.weekday()],
+                            WHITE if i == n - 1 else DIM)
+            card.blit(lab, (bx + (bw - lab.get_width()) // 2, base + int(8 * s)))
+        if not mx:
+            t = self.text("small", _("Belum ada riwayat 7 hari"), DIM)
+            card.blit(t, (px, base - int(30 * s)))
 
     def draw_trophy_card(self, card, g, cw, ch):
         s = self.s
@@ -3716,6 +4059,84 @@ class Launcher:
             except Exception:
                 self.cache[key] = None
         return self.cache[key]
+
+    def draw_stats(self, ov):
+        s = self.s
+        self.dim(235)
+        e = 1 - (1 - min(1.0, (time.time() - ov["t0"]) / 0.35)) ** 3
+        w, h = int(1280 * s), int(800 * s)
+        panel = pygame.Rect((self.W - w) // 2, (self.H - h) // 2 + int((1 - e) * 30 * s), w, h)
+        ov["panel"] = panel
+        surf = pygame.Surface(panel.size, pygame.SRCALPHA)
+        pygame.draw.rect(surf, (*PANEL, 250), surf.get_rect(), border_radius=int(22 * s))
+        pygame.draw.rect(surf, (255, 255, 255, 26), surf.get_rect(), width=1, border_radius=int(22 * s))
+        pad = int(44 * s)
+        surf.blit(icon("clock", int(38 * s), SOFT), (pad, int(36 * s)))
+        surf.blit(self.text("menu_h", _("Statistik bermain")), (pad + int(56 * s), int(34 * s)))
+        games = self.all_games
+        week = days_series(7)
+        two = days_series(14)
+        wk_total = sum(v for _d, v in week)
+        active = sum(1 for _d, v in week if v)
+        best_g = max(games, key=lambda x: best_of(x["id"]), default=None)
+        # --- tiga kartu ringkas
+        kpis = [(_("7 hari terakhir"), human_time(wk_total) if wk_total else "—"),
+                (_("Rata-rata per hari"), human_time(wk_total / 7) if wk_total else "—"),
+                (_("Sesi terpanjang"), human_time(best_of(best_g["id"])) if best_g and best_of(best_g["id"]) else "—")]
+        kw = (w - pad * 2 - int(24 * s) * 2) // 3
+        ky = int(110 * s)
+        for i, (lab, val) in enumerate(kpis):
+            r = pygame.Rect(pad + i * (kw + int(24 * s)), ky, kw, int(136 * s))
+            pygame.draw.rect(surf, (36, 40, 58), r, border_radius=int(14 * s))
+            surf.blit(self.text("small", lab, DIM), (r.x + int(22 * s), r.y + int(14 * s)))
+            surf.blit(self.text("card_big", val, WHITE), (r.x + int(22 * s), r.y + int(40 * s)))
+            if i == 2 and best_g and best_of(best_g["id"]):
+                surf.blit(self.ellip("small", best_g["display"], kw - int(44 * s), DIM), (r.x + int(22 * s), r.bottom - int(34 * s)))
+            if i == 0:
+                surf.blit(self.text("small", _("{} hari aktif").format(active), DIM), (r.x + int(22 * s), r.bottom - int(34 * s)))
+        # --- grafik 14 hari (semua game)
+        cy0 = ky + int(136 * s) + int(30 * s)
+        surf.blit(self.text("card_h", _("14 hari terakhir"), SOFT), (pad, cy0))
+        chart = pygame.Rect(pad, cy0 + int(44 * s), w - pad * 2, int(190 * s))
+        mx = max((v for _d, v in two), default=0)
+        n = len(two)
+        gap = int(14 * s)
+        bw = (chart.w - gap * (n - 1)) // n
+        for i, (d, v) in enumerate(two):
+            bx = chart.x + i * (bw + gap)
+            hh = max(int(5 * s), int(chart.h * 0.82 * v / mx)) if mx and v else int(5 * s)
+            today = i == n - 1
+            col = (150, 205, 255) if today and v else ((110, 170, 255) if v else (60, 66, 86))
+            pygame.draw.rect(surf, col, (bx, chart.bottom - int(30 * s) - hh, bw, hh), border_radius=max(2, int(5 * s)))
+            if v and (today or v == mx):
+                vt = self.text("small", human_time(v), WHITE)
+                surf.blit(vt, (bx + (bw - vt.get_width()) // 2, chart.bottom - int(30 * s) - hh - int(26 * s)))
+            lt = self.text("small", str(d.day), WHITE if today else DIM)
+            surf.blit(lt, (bx + (bw - lt.get_width()) // 2, chart.bottom - int(22 * s)))
+        if not mx:
+            t = self.text("small", _("Riwayat harian mulai tercatat dari sekarang"), DIM)
+            surf.blit(t, (chart.x, chart.y + int(40 * s)))
+        # --- top 5 sepanjang waktu
+        ty = chart.bottom + int(30 * s)
+        surf.blit(self.text("card_h", _("Paling sering dimainkan"), SOFT), (pad, ty))
+        top = sorted((x for x in games if x["playtime"]), key=lambda x: -x["playtime"])[:5]
+        pmax = top[0]["playtime"] if top else 1
+        row_h = int(40 * s)
+        for i, gm in enumerate(top):
+            yy = ty + int(44 * s) + i * row_h
+            surf.blit(self.ellip("small", gm["display"], int(300 * s), WHITE), (pad, yy))
+            bx = pad + int(320 * s)
+            bwid = w - pad * 2 - int(320 * s) - int(110 * s)
+            pygame.draw.rect(surf, (70, 76, 96), (bx, yy + int(7 * s), bwid, int(12 * s)), border_radius=int(6 * s))
+            fw = max(int(12 * s), int(bwid * gm["playtime"] / pmax))
+            pygame.draw.rect(surf, (110, 170, 255), (bx, yy + int(7 * s), fw, int(12 * s)), border_radius=int(6 * s))
+            vt = self.text("small", human_time(gm["playtime"]), SOFT)
+            surf.blit(vt, (w - pad - vt.get_width(), yy))
+        if not top:
+            surf.blit(self.text("small", _("Belum ada game yang dimainkan"), DIM), (pad, ty + int(48 * s)))
+        surf.set_alpha(int(255 * e))
+        self.screen.blit(surf, panel)
+        self.draw_hints([("Esc / B", _("Kembali"))], right=panel.right - int(10 * s), y=panel.bottom + int(18 * s))
 
     def draw_toast(self):
         if not self.toast:
@@ -3853,6 +4274,19 @@ class Launcher:
         self.screen.blit(icon("search" if ov["mode"] == "search" else "library", int(40 * s)), (x0, y + int(6 * s)))
         self.screen.blit(self.text("tab", title), (x0 + int(60 * s), y))
         self.screen.blit(self.text("small", _("{} game").format(len(games)), DIM), (x0 + int(60 * s), y + int(56 * s)))
+        # chip urutan & filter (klik / L1 R1 / Shift+Tab Tab)
+        ov["chips"] = []
+        cx_ = self.W - x0
+        for what, lab, val in (("filter", _("Filter"), _(self.FILTERS[ov["filt"]])),
+                               ("sort", _("Urut"), _(self.SORTS[ov["sort"]]))):
+            t = self.text("small", f"{lab}: {val}", WHITE)
+            chip = pygame.Rect(0, 0, t.get_width() + int(48 * s), int(44 * s))
+            chip.topright = (cx_, y + int(8 * s))
+            pygame.draw.rect(self.screen, (40, 46, 66), chip, border_radius=chip.h // 2)
+            pygame.draw.rect(self.screen, (74, 82, 110), chip, width=1, border_radius=chip.h // 2)
+            self.screen.blit(t, t.get_rect(center=chip.center))
+            ov["chips"].append((what, chip))
+            cx_ = chip.left - int(16 * s)
         top = y + int(110 * s)
         if ov["mode"] == "search":
             field = pygame.Rect(x0, top, self.W - x0 * 2, int(84 * s))
@@ -3895,7 +4329,8 @@ class Launcher:
         if not games:
             t = self.text("menu", _("Tidak ada game yang cocok"), DIM)
             self.screen.blit(t, (x0, top + int(20 * s)))
-        self.draw_hints([("Enter / A", _("Pilih")), ("Esc / B", _("Kembali"))])
+        self.draw_hints([("L1 / Shift+Tab", _("Urut")), ("R1 / Tab", _("Filter")),
+                         ("Enter / A", _("Pilih")), ("Esc / B", _("Kembali"))])
 
     def draw_hints(self, hints, right=None, y=None):
         s = self.s
@@ -3949,7 +4384,8 @@ class Launcher:
                 self.draw_hero()
                 self.draw_cards()
         if self.overlay:
-            {"menu": self.draw_menu, "grid": self.draw_grid, "input": self.draw_input, "panel": self.draw_panel}[self.overlay["type"]](self.overlay)
+            {"menu": self.draw_menu, "grid": self.draw_grid, "input": self.draw_input, "panel": self.draw_panel,
+             "stats": self.draw_stats}[self.overlay["type"]](self.overlay)
         if time.time() - self.t0 < 7 and not self.overlay:
             a = int(255 * min(1, (7 - (time.time() - self.t0)) / 1.5))
             t = self.text("small", _("← → pilih    ↑ ↓ pindah area    Enter mainkan    Ctrl+F cari    Esc menu"), DIM)
@@ -3971,12 +4407,21 @@ class Launcher:
             try:
                 while True:
                     gid = self.tracker.stopped.get_nowait()
+                    gs = next((x for x in self.all_games if x["id"] == gid), None)
+                    if gs and gs.get("appid"):
+                        try:
+                            self.check_trophies(gs)         # pemeriksaan terakhir setelah game ditutup
+                        except Exception as e:
+                            print("trofi:", e)
                     self.apply_tab(keep=self.sel["id"] if self.sel else None)
                     if self.cfg.get("console_mode") and not self.focused:
                         self.summon()
             except queue.Empty:
                 pass
             self.poll_pads()
+            self.poll_trophies()
+            self.apply_auto_scan()
+            self.pump_toasts()
             if pygame.display.get_active() or self.focused:
                 self.draw()
                 pygame.display.flip()
