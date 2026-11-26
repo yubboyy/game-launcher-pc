@@ -188,7 +188,10 @@ EN = {
     "Pilih foto profil": "Choose a profile picture",
     "Pakai foto profil Steam": "Use Steam profile picture",
     "Memindai game…": "Scanning games…",
-    "Tidak ada controller": "No controller", "Hubungkan lewat USB atau Bluetooth": "Connect via USB or Bluetooth",
+    "Tidak ada controller": "No controller", "Trofi": "Trophies", "Terbuka {}": "Unlocked {}", "Terkunci {}": "Locked {}",
+    "Selesai 100%": "Completed 100%", "Belum ada data trofi": "No trophy data yet",
+    "Buka game ini lewat Steam sekali agar tersinkron": "Launch this game via Steam once to sync",
+    "Tidak ada trofi di game ini": "This game has no trophies", "Terbaru": "Recent", "Hubungkan lewat USB atau Bluetooth": "Connect via USB or Bluetooth",
     "Baterai: Penuh": "Battery: Full", "Baterai: Sedang": "Battery: Medium", "Baterai: Rendah": "Battery: Low",
     "Baterai: Hampir habis": "Battery: Critical", "Baterai: Kabel USB": "Battery: Wired (USB)",
     "Baterai: tidak tersedia": "Battery: not available", "Ruang kosong": "Free space", "Penyimpanan": "Storage",
@@ -988,6 +991,118 @@ def set_startup(enable):
         return str(e)
 
 
+# ============================================================================
+# TROFI / ACHIEVEMENT STEAM (dibaca dari cache lokal Steam, tanpa internet)
+# ============================================================================
+def parse_bkv(b):
+    """Parser KeyValues biner Valve (file appcache/stats/*.bin)."""
+    pos = 0
+    n = len(b)
+
+    def cstr():
+        nonlocal pos
+        e = b.index(b"\x00", pos)
+        v = b[pos:e].decode("utf-8", "replace")
+        pos = e + 1
+        return v
+
+    def node():
+        nonlocal pos
+        d = {}
+        while pos < n:
+            t = b[pos]
+            pos += 1
+            if t == 8:
+                return d
+            k = cstr()
+            if t == 0:
+                d[k] = node()
+            elif t == 1:
+                d[k] = cstr()
+            elif t in (2, 4, 6):
+                d[k] = int.from_bytes(b[pos:pos + 4], "little")
+                pos += 4
+            elif t == 3:
+                d[k] = 0.0
+                pos += 4
+            elif t in (7, 10):
+                d[k] = int.from_bytes(b[pos:pos + 8], "little")
+                pos += 8
+            elif t == 5:
+                e = pos
+                while e + 1 < n and not (b[e] == 0 and b[e + 1] == 0):
+                    e += 2
+                d[k] = b[pos:e].decode("utf-16le", "replace")
+                pos = e + 2
+            else:
+                raise ValueError(f"tipe KV tidak dikenal {t}")
+        return d
+    return node()
+
+
+_ACH_CACHE = {}
+
+
+def ach_for(steam_path, appid, max_age=5.0):
+    """Ringkasan trofi satu game: {'total','unlocked','items'} atau None bila belum ada datanya."""
+    if not steam_path or not appid:
+        return None
+    appid = str(appid)
+    now = time.time()
+    ent = _ACH_CACHE.get(appid)
+    if ent and now - ent["chk"] < max_age:
+        return ent["res"]
+    d = Path(steam_path) / "appcache" / "stats"
+    try:
+        schema_p = d / f"UserGameStatsSchema_{appid}.bin"
+        stats = sorted(d.glob(f"UserGameStats_*_{appid}.bin"), key=lambda p: p.stat().st_mtime, reverse=True)
+        if not schema_p.exists() or not stats:
+            _ACH_CACHE[appid] = {"chk": now, "res": None, "sm": None, "um": None}
+            return None
+        sm, um = schema_p.stat().st_mtime, stats[0].stat().st_mtime
+        if ent and ent["sm"] == sm and ent["um"] == um:
+            ent["chk"] = now
+            return ent["res"]
+        schema = parse_bkv(schema_p.read_bytes())
+        root = schema.get(appid) or next(iter(schema.values()), {})
+        cache = parse_bkv(stats[0].read_bytes()).get("cache", {})
+        items = []
+        for sid, st in (root.get("stats") or {}).items():
+            bits = st.get("bits") if isinstance(st, dict) else None
+            if not isinstance(bits, dict):
+                continue
+            user = cache.get(sid, {}) if isinstance(cache.get(sid), dict) else {}
+            times = user.get("AchievementTimes", {}) if isinstance(user.get("AchievementTimes"), dict) else {}
+            data = user.get("data", 0) if isinstance(user.get("data"), int) else 0
+            for bit, a in bits.items():
+                try:
+                    bi = int(bit)
+                except ValueError:
+                    continue
+                disp = a.get("display", {}) if isinstance(a, dict) else {}
+                ts = times.get(bit, 0)
+                got = bool(ts) or bool((data >> bi) & 1)
+                items.append({"id": a.get("name", f"{sid}.{bit}"), "name": disp.get("name", a.get("name", "")),
+                              "desc": disp.get("desc", ""), "hidden": bool(a.get("hidden") or disp.get("hidden")),
+                              "got": got, "time": int(ts) if ts else 0})
+        res = {"total": len(items), "unlocked": sum(1 for i in items if i["got"]), "items": items}
+        _ACH_CACHE[appid] = {"chk": now, "res": res, "sm": sm, "um": um}
+        return res
+    except Exception as e:
+        print("ach:", appid, e)
+        _ACH_CACHE[appid] = {"chk": now, "res": None, "sm": None, "um": None}
+        return None
+
+
+def ach_text(v):
+    """Pilih teks sesuai bahasa aktif dari dict {'english':..., ...} (atau string biasa)."""
+    if isinstance(v, dict):
+        pref = "indonesian" if LANG["code"] == "id" else "english"
+        return v.get(pref) or v.get("english") or next((x for x in v.values() if isinstance(x, str)), "")
+    return v or ""
+
+
+
 def human_size(n):
     if not n:
         return None
@@ -1407,6 +1522,9 @@ class Launcher:
         def work():
             try:
                 result["data"] = scan_all(self.cfg)
+                games, steam = result["data"]
+                for g in games:                       # kenalan dulu dengan data trofi (parse sekali, di thread latar)
+                    ach_for(steam, g.get("appid"), max_age=0)
             except Exception as e:
                 print("scan:", e)
                 result["data"] = ([], find_steam_path())
@@ -3227,6 +3345,9 @@ class Launcher:
         size = human_size(g.get("size"))
         if size:
             pills.insert(0, (size, "disk"))
+        ach = ach_for(self.steam, g.get("appid"))
+        if ach and ach["total"]:
+            pills.insert(0, (f"{ach['unlocked'] * 100 // ach['total']}%", "trophy"))
         if is_running:
             pills = [p for p in pills if p[0] != _("Belum dimainkan")]
             pills.insert(0, (_("Sedang berjalan"), "running"))
@@ -3244,6 +3365,7 @@ class Launcher:
         cw, ch = int(520 * s), int(260 * s)
         x = self.left + int(30 * s)
         cards = [
+            ("trophy", _("Trofi"), None),
             ("clock", _("Aktivitas"), [(_("Terakhir dimainkan"), human_ago(g["last"])), (_("Waktu bermain"), human_time(g["playtime"]))]),
             ("folder", _("Lokasi"), [(g["source"] if g["source"] == "Steam" else _("Folder lokal"), str(g["install"] or Path(g["launch"]).parent))]),
         ]
@@ -3259,6 +3381,11 @@ class Launcher:
             card.blit(icon(ic, int(26 * s), SOFT), (int(24 * s), int(22 * s)))
             card.blit(self.text("card_h", head, SOFT), (int(62 * s), int(20 * s)))
             cx = int(62 * s)
+            if rows is None:
+                self.draw_trophy_card(card, g, cw, ch)
+                self.screen.blit(card, (x, y))
+                x += cw + int(28 * s)
+                continue
             for label, val in rows[:2]:
                 t = self.ellip("card", val, int(cw * 0.42) if len(rows) > 1 else cw - cx - int(24 * s))
                 l = self.text("small", label, DIM)
@@ -3277,6 +3404,52 @@ class Launcher:
                     card.blit(th, (cw - th.get_width() - int(22 * s), int(20 * s)))
             self.screen.blit(card, (x, y))
             x += cw + int(28 * s)
+
+    def draw_trophy_card(self, card, g, cw, ch):
+        s = self.s
+        ach = ach_for(self.steam, g.get("appid"))
+        px = int(24 * s)
+        if not ach:
+            card.blit(self.text("small", _("Belum ada data trofi"), DIM), (px, int(62 * s)))
+            card.blit(self.ellip("small", _("Buka game ini lewat Steam sekali agar tersinkron"), cw - px * 2, DIM),
+                      (px, int(88 * s)))
+            return
+        if not ach["total"]:
+            card.blit(self.text("card", _("Tidak ada trofi di game ini"), SOFT), (px, int(66 * s)))
+            return
+        u, tot = ach["unlocked"], ach["total"]
+        full = u >= tot
+        gold = (255, 205, 70)
+        cnt = self.text("card_h", f"{u} / {tot}", WHITE)
+        card.blit(cnt, (cw - px - cnt.get_width(), int(20 * s)))
+        bw, bh = cw - px * 2, int(14 * s)
+        by = int(66 * s)
+        pygame.draw.rect(card, (70, 76, 96, 255), (px, by, bw, bh), border_radius=bh // 2)
+        fw = int(bw * u / tot)
+        if fw > 0:
+            fw = max(fw, bh)
+            seg = pygame.Surface((fw, bh), pygame.SRCALPHA)
+            for xx in range(fw):
+                k = xx / max(1, fw)
+                pygame.draw.line(seg, (255, int(215 - 50 * k), int(80 - 30 * k)), (xx, 0), (xx, bh))
+            mask = pygame.Surface((fw, bh), pygame.SRCALPHA)
+            pygame.draw.rect(mask, (255, 255, 255, 255), (0, 0, fw, bh), border_radius=bh // 2)
+            seg.blit(mask, (0, 0), special_flags=pygame.BLEND_RGBA_MIN)
+            card.blit(seg, (px, by))
+        if full:
+            card.blit(icon("check", int(22 * s), gold), (px, int(92 * s)))
+            card.blit(self.text("small", _("Selesai 100%"), gold), (px + int(30 * s), int(92 * s)))
+        else:
+            card.blit(self.text("small", _("Terbuka {}").format(u) + "   ·   " + _("Terkunci {}").format(tot - u), DIM),
+                      (px, int(92 * s)))
+            pc = self.text("small", f"{u * 100 // tot}%", SOFT)
+            card.blit(pc, (cw - px - pc.get_width(), int(92 * s)))
+        got = sorted((i for i in ach["items"] if i["got"] and i["time"]), key=lambda i: -i["time"])
+        if got:
+            card.blit(self.text("small", _("Terbaru"), DIM), (px, int(132 * s)))
+            nm = self.ellip("card", ach_text(got[0]["name"]), cw - px * 2, WHITE)
+            card.blit(nm, (px, int(158 * s)))
+            card.blit(self.text("small", datetime.fromtimestamp(got[0]["time"]).strftime("%d %b %Y"), DIM), (px, int(192 * s)))
 
     def shot_thumb(self, path, w, h):
         key = ("shot", str(path), w, h)
