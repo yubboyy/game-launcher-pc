@@ -3533,7 +3533,7 @@ class Launcher:
         s = self.s
         g = self.sel
         x = self.left + int(30 * s)
-        base = int(self.H * 0.64)
+        base = self.hero_base()
         logo = self.logo_img(g, int(600 * s), int(220 * s))
         if logo:
             sh = logo.copy()
@@ -3587,11 +3587,17 @@ class Launcher:
             self.screen.blit(p, (px, y + (bh - p.get_height()) // 2))
             px -= int(24 * s)
 
+    def hero_base(self):
+        """Garis dasar judul/tombol; dinaikkan seperlunya agar kartu di bawahnya tampil utuh."""
+        s = self.s
+        return min(int(self.H * 0.64), self.H - int(226 * s) - int(16 * s) - int(182 * s) - int(16 * s))
+
     def draw_cards(self):
         s = self.s
         g = self.sel
-        y = self.H - int(150 * s)
-        cw, ch = int(520 * s), int(260 * s)
+        cw, ch = int(520 * s), int(226 * s)
+        # kartu tampil utuh (tidak terpotong tepi layar), tapi tetap di bawah tombol aksi
+        y = self.hero_base() + int(182 * s) + int(16 * s)
         x = self.left + int(30 * s)
         cards = [
             ("trophy", _("Trofi"), None),
@@ -3676,7 +3682,7 @@ class Launcher:
                 card.blit(pc, (cw - px - pc.get_width(), ty))
         got = sorted((i for i in ach["items"] if i["got"] and i["time"] > 1), key=lambda i: -i["time"])
         if got:
-            yy = by + int(66 * s)
+            yy = by + int(54 * s)
             card.blit(self.text("small", _("Terbaru"), DIM), (px, yy))
             nm = self.ellip("card", ach_text(got[0]["name"]), cw - px * 2, WHITE)
             card.blit(nm, (px, yy + int(26 * s)))
