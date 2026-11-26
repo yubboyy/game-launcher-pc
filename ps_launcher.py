@@ -187,7 +187,7 @@ EN = {
     "Enter simpan    Esc batal": "Enter save    Esc cancel", "Nama disimpan": "Name saved",
     "Pilih foto profil": "Choose a profile picture",
     "Pakai foto profil Steam": "Use Steam profile picture",
-    "Memindai game…": "Scanning games…", "Klik atau tekan tombol apa saja untuk lanjut": "Click or press any key to continue", "Menyiapkan beranda…": "Preparing home…",
+    "Memindai game…": "Scanning games…",  "Menyiapkan beranda…": "Preparing home…",
     # v5 - mode konsol & daya
     "Mode konsol": "Console mode", "Muncul lagi setelah game ditutup": "Reappears after a game closes",
     "Daya": "Power", "Mode tidur": "Sleep", "Mulai ulang PC": "Restart PC", "Matikan PC": "Shut down PC",
@@ -1319,10 +1319,18 @@ class Launcher:
 
     # ---------------------------------------------------------------- setup
     def setup_display(self):
-        if self.cfg.get("fullscreen", True):
-            self.screen = pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
-        else:
-            self.screen = pygame.display.set_mode((1600, 900))
+        self.fps_cap = 120
+        flags, size = (pygame.FULLSCREEN, (0, 0)) if self.cfg.get("fullscreen", True) else (0, (1600, 900))
+        self.screen = None
+        try:   # vsync = animasi mulus tanpa patah/sobek (butuh SCALED); dicek, jika aneh kembali ke mode biasa
+            scr = pygame.display.set_mode(size, flags | pygame.SCALED, vsync=1)
+            want = pygame.display.get_desktop_sizes()[0] if flags else size
+            if scr.get_size() == tuple(want):
+                self.screen, self.fps_cap = scr, 240
+        except Exception as e:
+            print("vsync:", e)
+        if self.screen is None:
+            self.screen = pygame.display.set_mode(size, flags)
         self.W, self.H = self.screen.get_size()
         self.s = s = min(self.W / 1920, self.H / 1080)
         ui = "Segoe UI,SF Pro Display,Helvetica,Arial"
@@ -1408,7 +1416,7 @@ class Launcher:
             done = not th.is_alive()
             self.draw_splash(el, done, dt)
             pygame.display.flip()
-            self.clock.tick(60)
+            self.clock.tick(self.fps_cap)
             if done and (el >= 3.0 or (skip and el >= 0.9)):
                 break
         self.rescan(first=True, data=result.get("data"))
@@ -1421,7 +1429,7 @@ class Launcher:
             splash.set_alpha(int(255 * (1 - k) ** 1.6))
             self.screen.blit(splash, (0, 0))
             pygame.display.flip()
-            self.clock.tick(60)
+            self.clock.tick(self.fps_cap)
         self.t0 = time.time()
 
     # --- layar loading interaktif -------------------------------------------------
@@ -1429,182 +1437,207 @@ class Launcher:
 
     def sp_init(self):
         import random
-        self._sp = {"parts": [], "rings": [], "ripples": [], "prog": 0.0, "mx": self.W / 2, "my": self.H / 2,
-                    "px": 0.0, "py": 0.0, "ring_t": 0.0, "rnd": random}
-        for _i in range(38):
-            self._sp["parts"].append(self.sp_particle(True))
+        from pygame import gfxdraw
+        self._gfx = gfxdraw
+        W, H, s = self.W, self.H, self.s
+        self._sp = {"parts": [], "rings": [], "ripples": [], "prog": 0.0, "mx": W / 2.0, "my": H / 2.0,
+                    "ring_t": 0.0, "rnd": random}
         self._sp_cache = {}
+        # --- aset digambar SEKALI (bukan tiap frame) supaya animasi tetap mulus
+        # logo ukuran penuh (dihaluskan 1x); animasi hanya rotozoom
+        lw, lh = self._logo.get_size()
+        tw = int(400 * s)
+        self._sp_logo = pygame.transform.smoothscale(self._logo, (tw, max(1, round(tw * lh / lw))))
+        # cahaya lembut (satu gambar, denyutnya lewat alpha)
+        r = int(290 * s)
+        glow = pygame.Surface((r * 2, r * 2), pygame.SRCALPHA)
+        for k in range(48, 0, -1):
+            pygame.draw.circle(glow, (60, 140, 255, max(1, int(7 * (1 - k / 48) ** 1.3))), (r, r), int(r * k / 48))
+        self._sp_glow = glow
+        # huruf judul
+        self._sp_glyphs = [self.text("tab", ch) for ch in "Game Launcher"]
+        # titik partikel awal
+        for _i in range(40):
+            self._sp["parts"].append(self.sp_particle(True))
 
     def sp_particle(self, anywhere=False, pos=None, burst=False):
         r = self._sp["rnd"]
         W, H = self.W, self.H
         z = r.uniform(0.35, 1.0)
-        p = {"x": r.uniform(0, W), "y": r.uniform(0, H) if anywhere else H + 40, "z": z,
+        p = {"x": r.uniform(0, W), "y": r.uniform(0, H) if anywhere else H + 50, "z": z,
              "kind": r.randrange(4), "col": self.SP_COLORS[r.randrange(4)], "rot": r.uniform(0, 360),
-             "vr": r.uniform(-40, 40), "sz": r.uniform(20, 40) * z, "vx": 0.0, "vy": -r.uniform(14, 34) * z,
-             "life": None}
+             "vr": r.uniform(-35, 35), "sz": int(r.uniform(22, 42) * z), "vx": 0.0,
+             "vy": -r.uniform(16, 36) * z, "life": None, "ph": r.uniform(0, 6.28)}
         if burst and pos:
             ang = r.uniform(0, math.tau)
-            sp = r.uniform(160, 420)
+            sp = r.uniform(180, 460)
             p.update(x=pos[0], y=pos[1], vx=math.cos(ang) * sp, vy=math.sin(ang) * sp, life=1.0, z=1.0,
-                     sz=r.uniform(12, 24))
+                     sz=int(r.uniform(18, 30)), vr=r.uniform(-240, 240))
         return p
 
     def sp_burst(self, pos):
         sp = self._sp
         sp["ripples"].append([pos[0], pos[1], 0.0])
-        for _i in range(14):
+        for _i in range(16):
             sp["parts"].append(self.sp_particle(burst=True, pos=pos))
         self.sounds.play("select")
 
-    def sp_shape(self, kind, size, col, alpha):
-        key = (kind, int(size), col, int(alpha) // 8)
+    def sp_shape(self, kind, size, col):
+        """Sprite simbol (digambar 4x lalu dihaluskan = tepi anti-alias), di-cache per jenis/ukuran/warna."""
+        key = (kind, size, col)
         c = self._sp_cache
         if key in c:
             return c[key]
-        n = int(size * 2 + 8)
-        surf = pygame.Surface((n, n), pygame.SRCALPHA)
-        m, r, w = n // 2, size / 2, max(2, int(size / 8))
-        colr = (*col, int(alpha))
-        if kind == 0:   # segitiga
+        n = size * 2
+        K = 4
+        big = pygame.Surface((n * K, n * K), pygame.SRCALPHA)
+        m, r, w = n * K // 2, size * K / 2, max(3, int(size * K / 9))
+        colr = (*col, 255)
+        if kind == 0:
             pts = [(m, m - r), (m + r * 0.87, m + r * 0.5), (m - r * 0.87, m + r * 0.5)]
-            pygame.draw.polygon(surf, colr, pts, w)
-        elif kind == 1:  # lingkaran
-            pygame.draw.circle(surf, colr, (m, m), int(r * 0.85), w)
-        elif kind == 2:  # silang
-            d = r * 0.75
-            pygame.draw.line(surf, colr, (m - d, m - d), (m + d, m + d), w)
-            pygame.draw.line(surf, colr, (m - d, m + d), (m + d, m - d), w)
-        else:            # kotak
-            d = r * 0.75
-            pygame.draw.rect(surf, colr, (m - d, m - d, d * 2, d * 2), w)
-        if len(c) > 600:
-            c.clear()
+            pygame.draw.polygon(big, colr, pts, w)
+            for q in pts:
+                pygame.draw.circle(big, colr, q, w // 2)
+        elif kind == 1:
+            pygame.draw.circle(big, colr, (m, m), int(r * 0.85), w)
+        elif kind == 2:
+            d = r * 0.72
+            pygame.draw.line(big, colr, (m - d, m - d), (m + d, m + d), w)
+            pygame.draw.line(big, colr, (m - d, m + d), (m + d, m - d), w)
+            for q in ((m - d, m - d), (m + d, m + d), (m - d, m + d), (m + d, m - d)):
+                pygame.draw.circle(big, colr, q, w // 2)
+        else:
+            d = r * 0.72
+            pygame.draw.rect(big, colr, (m - d, m - d, d * 2, d * 2), w, border_radius=w // 2)
+        surf = pygame.transform.smoothscale(big, (n, n))
         c[key] = surf
         return surf
+
+    def sp_ring(self, cx, cy, rad, alpha, width):
+        """Lingkaran anti-alias beralpha langsung ke layar (tanpa membuat surface baru)."""
+        g = self._gfx
+        col = (120, 180, 255, max(0, min(255, int(alpha))))
+        for dr in range(width):
+            g.aacircle(self.screen, int(cx), int(cy), int(rad + dr), col)
 
     def draw_splash(self, el, done, dt=1 / 60):
         s = self.s
         sp = self._sp
         W, H = self.W, self.H
         ease = lambda x: 1 - (1 - max(0.0, min(1.0, x))) ** 3
+        smooth = lambda x: (lambda t: t * t * (3 - 2 * t))(max(0.0, min(1.0, x)))
         self.screen.blit(self.default_bg(), (0, 0))
-        # kursor -> parallax halus
         mx, my = pygame.mouse.get_pos()
-        sp["mx"] += (mx - sp["mx"]) * min(1, dt * 8)
-        sp["my"] += (my - sp["my"]) * min(1, dt * 8)
-        nx, ny = (sp["mx"] / W - 0.5), (sp["my"] / H - 0.5)
-        # --- partikel simbol PS yang melayang, menjauh dari kursor
-        for p in sp["parts"][:]:
+        k = 1 - math.exp(-dt * 7)                       # peredam bergantung waktu (bukan frame)
+        sp["mx"] += (mx - sp["mx"]) * k
+        sp["my"] += (my - sp["my"]) * k
+        nx, ny = sp["mx"] / W - 0.5, sp["my"] / H - 0.5
+        fade_in = ease(el / 1.2)
+        # --- partikel simbol PS
+        keep = []
+        free = 0
+        R = 180 * s
+        for p in sp["parts"]:
             dx, dy = p["x"] - mx, p["y"] - my
-            dist = math.hypot(dx, dy)
-            if dist < 170 * s and dist > 1:
-                f = (1 - dist / (170 * s)) * 380 * dt
-                p["vx"] += dx / dist * f
-                p["vy"] += dy / dist * f
-            p["x"] += p["vx"] * dt - nx * 30 * p["z"] * dt
-            p["y"] += p["vy"] * dt
-            p["vx"] *= 0.985 if p["life"] is None else 0.94
-            if p["life"] is not None:
-                p["vy"] *= 0.94
-                p["life"] -= dt * 0.9
+            d2 = dx * dx + dy * dy
+            if d2 < R * R and d2 > 1:
+                d = math.sqrt(d2)
+                f = (1 - d / R) ** 2 * 900 * dt
+                p["vx"] += dx / d * f
+                p["vy"] += dy / d * f
+            damp = math.exp(-dt * (0.9 if p["life"] is None else 3.2))
+            p["vx"] *= damp
+            if p["life"] is None:
+                p["vy"] += (-22 * p["z"] - p["vy"]) * (1 - math.exp(-dt * 1.2))   # kembali melayang naik
+                free += 1
+            else:
+                p["vy"] *= damp
+                p["life"] -= dt * 0.85
                 if p["life"] <= 0:
-                    sp["parts"].remove(p)
                     continue
-            elif p["vy"] > -10 * p["z"]:
-                p["vy"] -= 20 * dt
+            p["x"] += p["vx"] * dt
+            p["y"] += p["vy"] * dt
             p["rot"] += p["vr"] * dt
-            if p["y"] < -50 and p["life"] is None:
-                p.update(sp["rnd"].choice([self.sp_particle()]))
-            fade = ease(el / 1.2)
-            al = (135 * p["z"] if p["life"] is None else 210 * p["life"]) * fade
-            sh = self.sp_shape(p["kind"], p["sz"] * s, p["col"], al)
-            sh = pygame.transform.rotate(sh, p["rot"])
-            ox, oy = -nx * 60 * p["z"] * s, -ny * 40 * p["z"] * s
-            self.screen.blit(sh, sh.get_rect(center=(p["x"] + ox, p["y"] + oy)))
-        sp["parts"] = [q for q in sp["parts"] if q["life"] is not None or True]
-        while sum(1 for q in sp["parts"] if q["life"] is None) < 38:
-            sp["parts"].append(self.sp_particle())
+            if p["life"] is None and (p["y"] < -60 or p["x"] < -80 or p["x"] > W + 80):
+                p = self.sp_particle()
+            keep.append(p)
+            al = (150 * p["z"] if p["life"] is None else 235 * p["life"]) * fade_in
+            if p["life"] is None:
+                al *= 0.8 + 0.2 * math.sin(el * 1.7 + p["ph"])
+            sh = self.sp_shape(p["kind"], p["sz"], p["col"])
+            sh = pygame.transform.rotozoom(sh, p["rot"], 1.0)
+            sh.set_alpha(int(al))
+            self.screen.blit(sh, sh.get_rect(center=(p["x"] - nx * 70 * p["z"] * s, p["y"] - ny * 46 * p["z"] * s)))
+        sp["parts"] = keep
         # --- logo
         a = ease(el / 0.9)
-        cx = int(W // 2 - nx * 26 * s)
-        cy = int(H * 0.44 - ny * 18 * s + math.sin(el * 1.8) * 7 * s)
-        # cincin yang memancar
+        cx = W / 2 - nx * 28 * s
+        cy = H * 0.44 - ny * 20 * s + math.sin(el * 1.8) * 8 * s
         sp["ring_t"] += dt
-        if sp["ring_t"] > 1.5 and el > 0.6:
+        if sp["ring_t"] > 1.6 and el > 0.5:
             sp["ring_t"] = 0.0
             sp["rings"].append(0.0)
-        for i in range(len(sp["rings"]) - 1, -1, -1):
-            sp["rings"][i] += dt / 2.2
-            k = sp["rings"][i]
-            if k >= 1:
-                sp["rings"].pop(i)
-                continue
-            rr = int((130 + 330 * ease(k)) * s)
-            ring = pygame.Surface((rr * 2 + 8, rr * 2 + 8), pygame.SRCALPHA)
-            pygame.draw.circle(ring, (110, 175, 255, int(80 * (1 - k) ** 1.5)), (rr + 4, rr + 4), rr, max(2, int(3 * s)))
-            self.screen.blit(ring, ring.get_rect(center=(cx, cy)))
-        # cahaya berdenyut
-        r = int(270 * s * (0.92 + 0.08 * math.sin(el * 2.6)))
-        glow = pygame.Surface((r * 2, r * 2), pygame.SRCALPHA)
-        for k in range(16, 0, -1):
-            pygame.draw.circle(glow, (60, 140, 255, int(12 * a * (1 - k / 16) ** 1.2)), (r, r), int(r * k / 16))
-        self.screen.blit(glow, (cx - r, cy - r))
-        size = int(400 * s * (0.8 + 0.2 * ease(el / 0.9)))
-        lw, lh = self._logo.get_size()
-        logo = pygame.transform.smoothscale(self._logo, (size, max(1, round(size * lh / lw))))
-        logo = pygame.transform.rotozoom(logo, -nx * 6 + math.sin(el * 1.3) * 1.2, 1.0)
+        live = []
+        for t in sp["rings"]:
+            t += dt / 2.4
+            if t < 1:
+                live.append(t)
+                self.sp_ring(cx, cy, (150 + 360 * ease(t)) * s, 85 * (1 - t) ** 1.6 * a, max(2, int(2.5 * s)))
+        sp["rings"] = live
+        pulse = 0.55 + 0.45 * (0.5 + 0.5 * math.sin(el * 2.4))
+        self._sp_glow.set_alpha(int(255 * a * pulse))
+        self.screen.blit(self._sp_glow, self._sp_glow.get_rect(center=(int(cx), int(cy))))
+        zoom = 0.82 + 0.18 * ease(el / 1.0) + 0.012 * math.sin(el * 2.4)
+        logo = pygame.transform.rotozoom(self._sp_logo, -nx * 7 + math.sin(el * 1.3) * 1.4, zoom)
         logo.set_alpha(int(255 * a))
-        self.screen.blit(logo, logo.get_rect(center=(cx, cy)))
-        # riak saat klik
-        for rp in sp["ripples"][:]:
-            rp[2] += dt / 0.9
-            if rp[2] >= 1:
-                sp["ripples"].remove(rp)
-                continue
-            rr = int((20 + 220 * ease(rp[2])) * s)
-            rs = pygame.Surface((rr * 2 + 8, rr * 2 + 8), pygame.SRCALPHA)
-            pygame.draw.circle(rs, (170, 215, 255, int(170 * (1 - rp[2]))), (rr + 4, rr + 4), rr, max(2, int(3 * s)))
-            self.screen.blit(rs, rs.get_rect(center=(int(rp[0]), int(rp[1]))))
-        # --- judul: huruf muncul satu per satu
-        title = "Game Launcher"
-        glyphs = [self.text("tab", ch) for ch in title]
+        self.screen.blit(logo, logo.get_rect(center=(int(cx), int(cy))))
+        # --- riak klik
+        live = []
+        for rp in sp["ripples"]:
+            rp[2] += dt / 0.95
+            if rp[2] < 1:
+                live.append(rp)
+                e = ease(rp[2])
+                self.sp_ring(rp[0], rp[1], (14 + 250 * e) * s, 200 * (1 - rp[2]) ** 1.4, max(2, int(3 * s)))
+                self.sp_ring(rp[0], rp[1], (6 + 170 * e) * s, 110 * (1 - rp[2]) ** 1.4, max(1, int(2 * s)))
+        sp["ripples"] = live
+        # --- judul huruf demi huruf
+        glyphs = self._sp_glyphs
         tw = sum(g.get_width() for g in glyphs)
-        x = cx - tw // 2
-        ty = cy + logo.get_height() // 2 + int(52 * s)
+        x = cx - tw / 2
+        ty = cy + logo.get_height() / 2 + 40 * s
         for i, g in enumerate(glyphs):
-            k = ease((el - 0.5 - i * 0.045) / 0.45)
-            if k > 0:
-                g.set_alpha(int(255 * k))
-                self.screen.blit(g, (x, ty + int((1 - k) * 16 * s)))
+            kk = ease((el - 0.5 - i * 0.05) / 0.5)
+            if kk > 0:
+                g.set_alpha(int(255 * kk))
+                self.screen.blit(g, (int(x), int(ty + (1 - kk) * 18 * s)))
             x += g.get_width()
         # --- bilah kemajuan
-        target = 1.0 if done else min(0.88, 0.15 + el * 0.28)
-        sp["prog"] += (target - sp["prog"]) * min(1, dt * 3.5)
-        la = ease((el - 1.0) / 0.4)
+        target = 1.0 if done else min(0.88, 0.12 + el * 0.3)
+        sp["prog"] += (target - sp["prog"]) * (1 - math.exp(-dt * 3.5))
+        la = smooth((el - 0.9) / 0.5)
         if la > 0:
-            bw, bh = int(360 * s), max(4, int(6 * s))
-            bx, by = cx - bw // 2, int(H * 0.80)
+            bw, bh = int(380 * s), max(5, int(6 * s))
+            bx, by = int(cx - bw / 2), int(H * 0.80)
             bar = pygame.Surface((bw, bh), pygame.SRCALPHA)
-            pygame.draw.rect(bar, (255, 255, 255, int(40 * la)), (0, 0, bw, bh), border_radius=bh // 2)
+            pygame.draw.rect(bar, (255, 255, 255, int(38 * la)), (0, 0, bw, bh), border_radius=bh // 2)
             fw = max(bh, int(bw * sp["prog"]))
-            pygame.draw.rect(bar, (120, 185, 255, int(235 * la)), (0, 0, fw, bh), border_radius=bh // 2)
-            sx = int((el * 0.9 % 1.2 - 0.2) * bw)
-            sh_ = pygame.Surface((int(60 * s), bh), pygame.SRCALPHA)
-            sh_.fill((255, 255, 255, int(110 * la)))
-            clip = pygame.Surface((bw, bh), pygame.SRCALPHA)
-            pygame.draw.rect(clip, (255, 255, 255, 255), (0, 0, fw, bh), border_radius=bh // 2)
+            pygame.draw.rect(bar, (120, 185, 255, int(240 * la)), (0, 0, fw, bh), border_radius=bh // 2)
+            sx = int(((el * 0.7) % 1.4 - 0.25) * bw)
+            shine = pygame.Surface((int(70 * s), bh), pygame.SRCALPHA)
+            for xx in range(shine.get_width()):
+                al = math.sin(math.pi * xx / shine.get_width())
+                pygame.draw.line(shine, (255, 255, 255, int(120 * la * al)), (xx, 0), (xx, bh))
+            mask = pygame.Surface((bw, bh), pygame.SRCALPHA)
+            pygame.draw.rect(mask, (255, 255, 255, 255), (0, 0, fw, bh), border_radius=bh // 2)
             tmp = pygame.Surface((bw, bh), pygame.SRCALPHA)
-            tmp.blit(sh_, (sx, 0))
-            tmp.blit(clip, (0, 0), special_flags=pygame.BLEND_RGBA_MIN)
+            tmp.blit(shine, (sx, 0))
+            tmp.blit(mask, (0, 0), special_flags=pygame.BLEND_RGBA_MIN)
             bar.blit(tmp, (0, 0))
             self.screen.blit(bar, (bx, by))
-            msg = _("Menyiapkan beranda…") if done else _("Memindai game…")
-            if done and el >= 1.6:
-                msg = _("Klik atau tekan tombol apa saja untuk lanjut")
-            m = self.text("small", msg, DIM)
-            m.set_alpha(int(255 * la * (0.65 + 0.35 * math.sin(el * 3.2) if done and el >= 1.6 else 1)))
-            self.screen.blit(m, m.get_rect(center=(cx, by + int(34 * s))))
+            m = self.text("small", _("Menyiapkan beranda…") if done else _("Memindai game…"), DIM)
+            m.set_alpha(int(255 * la))
+            self.screen.blit(m, m.get_rect(center=(int(cx), by + int(36 * s))))
 
     # ---------------------------------------------------------------- data
     def rescan(self, first=False, force_art=False, data=None):
@@ -3128,7 +3161,7 @@ class Launcher:
             if pygame.display.get_active() or self.focused:
                 self.draw()
                 pygame.display.flip()
-                self.clock.tick(60)
+                self.clock.tick(self.fps_cap)
             else:
                 self.clock.tick(15)   # sedang main game: launcher hemat CPU, tetap dengar tombol panggil
         pygame.quit()
