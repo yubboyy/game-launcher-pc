@@ -784,6 +784,36 @@ def drive_game_roots(root):
     return roots
 
 
+def detect_store(folder):
+    """Toko asal game di drive: Steam (steam_appid.txt / steam_api), Epic (.egstore). Tanpa lisensi dari toko itu game tidak jalan."""
+    out = {}
+    try:
+        f = Path(folder)
+        if (f / ".egstore").is_dir():
+            return {"store": "epic"}
+        for cur, dirs, files in os.walk(f):
+            if len(Path(cur).parts) - len(f.parts) >= 2:
+                dirs[:] = []
+            low = {x.lower(): x for x in files}
+            if "steam_appid.txt" in low:
+                try:
+                    aid = (Path(cur) / low["steam_appid.txt"]).read_text(errors="ignore").strip().split()[0]
+                    if aid.isdigit():
+                        out["store_appid"] = aid
+                except (OSError, IndexError):
+                    pass
+                out["store"] = "steam"
+            if "steam_api.dll" in low or "steam_api64.dll" in low:
+                out["store"] = "steam"
+            if out.get("store_appid"):
+                break
+        if f.parent.name.lower() == "common":
+            out.setdefault("store", "steam")
+    except (OSError, TypeError):
+        pass
+    return out
+
+
 def scan_drive_games(drives, steam_installs):
     """Game di drive eksternal. Hanya yang benar-benar bisa dimainkan; folder dokumen, driver, installer, dan backup diabaikan."""
     games, seen = [], set()
@@ -793,6 +823,7 @@ def scan_drive_games(drives, steam_installs):
             if g["id"] not in seen:
                 seen.add(g["id"])
                 g["drive"] = letter
+                g.update(detect_store(g.get("install")))
                 games.append(g)
 
     for root, label in drives:
@@ -862,7 +893,9 @@ def scan_all(cfg):
     games = steam_games + scan_folders(cfg["game_folders"], installs)
     if cfg.get("auto_drives", True):
         have = {g["id"] for g in games}
-        games += [g for g in scan_drive_games(external_drives(), installs) if g["id"] not in have]
+        owned = {str(g.get("appid")) for g in steam_games}
+        games += [g for g in scan_drive_games(external_drives(), installs)
+                  if g["id"] not in have and g.get("store_appid") not in owned]
     meta = read_json(META_PATH, {})
     stats = read_json(STATS_PATH, {})
     pt = steam_playtime(steam)
@@ -3369,6 +3402,35 @@ class Launcher:
     def _settings_i(self, key):
         return {"backup": 14, "restore": 15}.get(key, 0)
 
+    # ---------------------------------------------------------------- game dari drive yang butuh Steam/Epic
+    def ask_store(self, g):
+        def run_anyway():
+            self.close_overlay()
+            g["_store_ok"] = True
+            self.play_selected()
+
+        if g["store"] == "epic":
+            items = [("store", _("Buka Epic Games Launcher"), None,
+                      lambda: (self.close_overlay(), open_path("com.epicgames.launcher://store") if sys.platform == "win32" else None)),
+                     ("store", _("Unduh Epic Games Launcher"), None,
+                      lambda: (self.close_overlay(), open_path("https://store.epicgames.com/download"))),
+                     ("play", _("Tetap jalankan"), None, run_anyway),
+                     ("exit", _("Batal"), None, self.close_overlay)]
+            note = _("Masuk akun pemilik game, lalu Install ke folder ini")
+        else:
+            aid = g.get("store_appid") or g.get("appid")
+            items = []
+            if aid:
+                items.append(("store", _("Pasang lewat Steam"), None,
+                              lambda: (self.close_overlay(), open_path(f"steam://install/{aid}"))))
+                items.append(("store", _("Buka halaman toko"), None,
+                              lambda: (self.close_overlay(), open_path(f"https://store.steampowered.com/app/{aid}"))))
+            items += [("play", _("Tetap jalankan"), None, run_anyway),
+                      ("exit", _("Batal"), None, self.close_overlay)]
+            note = _("Masuk akun pemilik game; Steam memakai file di drive")
+        self.overlay = {"type": "menu", "title": g.get("display", g["title"]) + " · " + (_("butuh Epic") if g["store"] == "epic" else _("butuh Steam")),
+                        "icon": "usb", "items": items, "i": 0, "note": note}
+
     # ---------------------------------------------------------------- aksi
     def play_selected(self):
         g = self.sel
@@ -3379,6 +3441,10 @@ class Launcher:
         if gid in self.tracker.running:      # game sudah jalan -> kembali ke game
             pygame.display.iconify()
             return
+        if g.get("drive") and g.get("store") and not g.get("_store_ok"):
+            self.ask_store(g)
+            return
+        g.pop("_store_ok", None)
         err = launch(g)
         if err:
             self.notify(_("Gagal menjalankan: {}").format(err))
