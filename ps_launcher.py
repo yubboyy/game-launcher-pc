@@ -395,7 +395,20 @@ def norm(s):
     return re.sub(r"[^a-z0-9]", "", s.lower())
 
 
+TITLE_ALIAS = {"gtav": "Grand Theft Auto V", "gta v": "Grand Theft Auto V", "gta5": "Grand Theft Auto V", "gta 5": "Grand Theft Auto V",
+               "gtaiv": "Grand Theft Auto IV", "gta iv": "Grand Theft Auto IV", "gtasa": "Grand Theft Auto: San Andreas",
+               "gta sa": "Grand Theft Auto: San Andreas", "rdr2": "Red Dead Redemption 2", "fh4": "Forza Horizon 4",
+               "fh5": "Forza Horizon 5", "l4d2": "Left 4 Dead 2", "cs2": "Counter-Strike 2", "pes": "eFootball"}
+
+
+FIXED_APPID = {"grand theft auto v": ("271590", "Grand Theft Auto V"), "red dead redemption 2": ("1174180", "Red Dead Redemption 2"),
+               "grand theft auto iv": ("12210", "Grand Theft Auto IV: The Complete Edition")}
+
+
 def clean_title(name):
+    alias = TITLE_ALIAS.get(re.sub(r"[._\-]+", " ", name).strip().lower())
+    if alias:
+        return alias
     s = re.sub(r"([a-z])([A-Z])", r"\1 \2", name)        # GodOfWar -> God Of War
     s = re.sub(r"[._\-]+", " ", s)
     s = re.sub(r"[\[\(].*?[\]\)]", " ", s)
@@ -976,6 +989,9 @@ class ArtFetcher:
         return idx
 
     def match_appid(self, title):
+        fixed = FIXED_APPID.get(clean_title(title).lower())
+        if fixed:
+            return fixed
         hit = self._match(title, self.applist())
         # game sangat baru belum ada di daftar lama -> perbarui daftar (maks. 1x per 3 hari)
         if not hit[0] and APPLIST_PATH.exists() and time.time() - APPLIST_PATH.stat().st_mtime > 3 * 86400:
