@@ -207,6 +207,8 @@ DEFAULT_CONFIG = {
     "console_mode": False,        # launcher muncul lagi setelah game ditutup
     "screenshot_dir": "",         # kosong = Pictures\\Game Launcher
     "appid_overrides": {},        # {"Nama Folder": 123456} jika pencocokan otomatis salah
+    "exe_overrides": {},          # {game_id: path .exe} jika auto-pilih exe salah
+    "trusted_drive": [],          # id game drive yang sudah disetujui "tetap jalankan"
     "steamgriddb_api_key": "",    # opsional: artwork untuk game yang tidak ada di Steam
 }
 CONFIG_PATH = SCRIPT_DIR / "config.json"
@@ -346,7 +348,7 @@ EN = {
     "Paling sering dimainkan": "Most played", "Belum ada game yang dimainkan": "No games played yet",
     "Filter": "Filter", "Urut": "Sort", "Nama": "Name", "Terakhir dimainkan": "Last played", "Waktu bermain": "Play time",
     "Ukuran": "Size", "Semua": "All", "Favorit": "Favorites", "Belum dimainkan": "Unplayed", "Tamat": "Completed",
-    "Trofi terbuka": "Trophy unlocked", "Game baru ditemukan": "New game found", "Drive": "Drive", "game ditemukan": "games found", "terhubung, tidak ada game": "connected, no games found", "dilepas": "removed", "game disembunyikan": "games hidden", "Baca game dari SSD/HDD/flashdisk": "Read games from SSD/HDD/USB drives", "{} game dihapus dari daftar": "{} games removed from the list",
+    "Trofi terbuka": "Trophy unlocked", "Game baru ditemukan": "New game found", "Pilih file .exe": "Choose .exe file", "Folder game tidak ditemukan": "Game folder not found", "Tidak ada file .exe di folder ini": "No .exe file in this folder", "File peluncur diatur: {}": "Launcher file set: {}", "Deteksi otomatis": "Auto-detect", "Kembali ke deteksi otomatis": "Back to auto-detect", "Pilih file yang menjalankan game": "Pick the file that starts the game", "Drive": "Drive", "game ditemukan": "games found", "terhubung, tidak ada game": "connected, no games found", "dilepas": "removed", "game disembunyikan": "games hidden", "Baca game dari SSD/HDD/flashdisk": "Read games from SSD/HDD/USB drives", "{} game dihapus dari daftar": "{} games removed from the list",
     "Cadangan dibuat": "Backup created", "Gagal membuat cadangan: {}": "Backup failed: {}", "Belum ada cadangan": "No backups yet",
     "Ya, pulihkan": "Yes, restore", "Pulihkan cadangan?": "Restore backup?",
     "Favorit, status, koleksi & waktu main akan diganti dengan isi cadangan": "Favorites, status, collections & play time will be replaced by the backup",
@@ -3407,6 +3409,10 @@ class Launcher:
         def run_anyway():
             self.close_overlay()
             g["_store_ok"] = True
+            self.cfg.setdefault("trusted_drive", [])
+            if g["id"] not in self.cfg["trusted_drive"]:
+                self.cfg["trusted_drive"].append(g["id"])
+                self.save_cfg()
             self.play_selected()
 
         if g["store"] == "epic":
@@ -3432,6 +3438,53 @@ class Launcher:
                         "icon": "usb", "items": items, "i": 0, "note": note}
 
     # ---------------------------------------------------------------- aksi
+    def choose_exe(self, g):
+        """Daftar semua .exe di folder game agar pengguna memilih yang benar bila auto-pilih meleset."""
+        folder = g.get("install")
+        if not folder and g.get("launch"):
+            folder = Path(g["launch"]).parent
+        folder = Path(folder) if folder else None
+        if not folder or not folder.is_dir():
+            self.notify(_("Folder game tidak ditemukan"))
+            return
+        exes = []
+        try:
+            for e in folder.rglob("*.exe"):
+                rel = e.relative_to(folder)
+                if len(rel.parts) > 4:
+                    continue
+                try:
+                    exes.append((e, e.stat().st_size))
+                except OSError:
+                    pass
+        except OSError:
+            pass
+        if not exes:
+            self.notify(_("Tidak ada file .exe di folder ini"))
+            return
+        exes.sort(key=lambda t: (-t[1]))                       # yang terbesar dulu (biasanya game utama)
+        cur = self.cfg.get("exe_overrides", {}).get(g["id"]) or g.get("launch")
+
+        def choose(path):
+            self.cfg.setdefault("exe_overrides", {})[g["id"]] = str(path)
+            self.save_cfg()
+            self.close_overlay()
+            self.notify(_("File peluncur diatur: {}").format(Path(path).name))
+            self.play_selected()
+
+        items = []
+        for e, sz in exes[:30]:
+            mb = sz / (1024 * 1024)
+            mark = " ✓" if cur and os.path.normcase(str(e)) == os.path.normcase(str(cur)) else ""
+            label = str(e.relative_to(folder)) + mark
+            items.append(("play", label, lambda s=mb: f"{s:.0f} MB", lambda path=e: choose(path)))
+        items.append(("gear", _("Deteksi otomatis"), None, lambda: (
+            self.cfg.get("exe_overrides", {}).pop(g["id"], None), self.save_cfg(), self.close_overlay(),
+            self.notify(_("Kembali ke deteksi otomatis")))))
+        items.append(("exit", _("Batal"), None, lambda: self.open_menu("options")))
+        self.overlay = {"type": "menu", "title": g.get("display", g["title"]) + " · " + _("Pilih file .exe"),
+                        "icon": "play", "items": items, "i": 0, "note": _("Pilih file yang menjalankan game")}
+
     def play_selected(self):
         g = self.sel
         if not g:
@@ -3441,10 +3494,13 @@ class Launcher:
         if gid in self.tracker.running:      # game sudah jalan -> kembali ke game
             pygame.display.iconify()
             return
-        if g.get("drive") and g.get("store") and not g.get("_store_ok"):
+        if g.get("drive") and g.get("store") and not g.get("_store_ok") and gid not in self.cfg.get("trusted_drive", []):
             self.ask_store(g)
             return
         g.pop("_store_ok", None)
+        ov = self.cfg.get("exe_overrides", {}).get(gid)
+        if ov and os.path.exists(ov):
+            g["launch"] = ov
         err = launch(g)
         if err:
             self.notify(_("Gagal menjalankan: {}").format(err))
@@ -3555,6 +3611,8 @@ class Launcher:
                 ("image", _("Cari ulang artwork game ini"), None, lambda: self.redownload([g])),
                 ("eye_off" if not g["hidden"] else "eye", _("Sembunyikan dari beranda") if not g["hidden"] else _("Tampilkan lagi di beranda"), None, lambda: self.toggle_hide(g)),
             ]
+            if g["source"] == "Folder" and (g.get("install") or g.get("launch")):
+                items.insert(4, ("play", _("Pilih file .exe"), lambda gg=g: Path(self.cfg.get("exe_overrides", {}).get(gg["id"], gg.get("launch", ""))).name or "-", lambda: self.choose_exe(g)))
             if g.get("appid"):
                 items.append(("store", _("Lihat di Steam"), None, lambda: open_path(f"steam://store/{g['appid']}")))
             items.append(("info", _("Info"), lambda: f"{g['source']} · ID {g.get('appid') or '-'}", None))
