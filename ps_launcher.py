@@ -951,6 +951,19 @@ def resolve_art(g, steam):
     g.update(art)
 
 
+def launchable(g):
+    """True bila game punya target peluncur yang nyata ada (file .exe/.bat ada, atau lewat Steam/Epic). Tidak menjalankan apa pun."""
+    t = g.get("launch")
+    if not t:
+        return False
+    if t.startswith(("steam://", "com.epicgames")):
+        return True
+    try:
+        return os.path.exists(t)
+    except OSError:
+        return False
+
+
 def scan_all(cfg):
     steam = find_steam_path()
     steam_games = scan_steam(steam)
@@ -989,6 +1002,7 @@ def scan_all(cfg):
         g["display"] = m.get("name") or g["title"]
         g["hidden"] = g["id"] in cfg.get("hidden", [])
         resolve_art(g, steam)
+    games = [g for g in games if launchable(g)]       # buang game yang berkas peluncurnya hilang/rusak
     games.sort(key=lambda g: (-g["last"], g["display"].lower()))
     return games, steam
 
