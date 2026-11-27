@@ -349,7 +349,7 @@ EN = {
     "Paling sering dimainkan": "Most played", "Belum ada game yang dimainkan": "No games played yet",
     "Filter": "Filter", "Urut": "Sort", "Nama": "Name", "Terakhir dimainkan": "Last played", "Waktu bermain": "Play time",
     "Ukuran": "Size", "Semua": "All", "Favorit": "Favorites", "Belum dimainkan": "Unplayed", "Tamat": "Completed",
-    "Trofi terbuka": "Trophy unlocked", "Game baru ditemukan": "New game found", "Pilih file .exe": "Choose .exe file", "Folder game tidak ditemukan": "Game folder not found", "Tidak ada file .exe di folder ini": "No .exe file in this folder", "File peluncur diatur: {}": "Launcher file set: {}", "Deteksi otomatis": "Auto-detect", "Kembali ke deteksi otomatis": "Back to auto-detect", "Pilih file yang menjalankan game": "Pick the file that starts the game", "Drive": "Drive", "game ditemukan": "games found", "terhubung, tidak ada game": "connected, no games found", "dilepas": "removed", "game disembunyikan": "games hidden", "Baca game dari SSD/HDD/flashdisk": "Read games from SSD/HDD/USB drives", "{} game dihapus dari daftar": "{} games removed from the list",
+    "Trofi terbuka": "Trophy unlocked", "Game baru ditemukan": "New game found", "Pasang gratis resmi (Steam)": "Install free, official (Steam)", "Game gratis: pasang resmi, lalu jalankan dari sini": "Free game: install officially, then run from here", "Pilih file .exe": "Choose .exe file", "Folder game tidak ditemukan": "Game folder not found", "Tidak ada file .exe di folder ini": "No .exe file in this folder", "File peluncur diatur: {}": "Launcher file set: {}", "Deteksi otomatis": "Auto-detect", "Kembali ke deteksi otomatis": "Back to auto-detect", "Pilih file yang menjalankan game": "Pick the file that starts the game", "Drive": "Drive", "game ditemukan": "games found", "terhubung, tidak ada game": "connected, no games found", "dilepas": "removed", "game disembunyikan": "games hidden", "Baca game dari SSD/HDD/flashdisk": "Read games from SSD/HDD/USB drives", "{} game dihapus dari daftar": "{} games removed from the list",
     "Cadangan dibuat": "Backup created", "Gagal membuat cadangan: {}": "Backup failed: {}", "Belum ada cadangan": "No backups yet",
     "Ya, pulihkan": "Yes, restore", "Pulihkan cadangan?": "Restore backup?",
     "Favorit, status, koleksi & waktu main akan diganti dengan isi cadangan": "Favorites, status, collections & play time will be replaced by the backup",
@@ -404,6 +404,12 @@ TITLE_ALIAS = {"gtav": "Grand Theft Auto V", "gta v": "Grand Theft Auto V", "gta
                "fh5": "Forza Horizon 5", "forzahorizon5": "Forza Horizon 5", "l4d2": "Left 4 Dead 2", "cs2": "Counter-Strike 2", "pes": "eFootball"}
 
 
+FREE_TO_PLAY = {   # game gratis resmi: tawarkan pasang legal, bukan crack
+    "warframe": ("230410", "Warframe"), "brawlhalla": ("291550", "Brawlhalla"),
+    "stumble guys": ("1677740", "Stumble Guys"), "stumbleguys": ("1677740", "Stumble Guys"),
+    "sky children of the light": ("2325290", "Sky: Children of the Light"),
+    "skychildrenofthelight": ("2325290", "Sky: Children of the Light"),
+}
 FIXED_APPID = {"grand theft auto v": ("271590", "Grand Theft Auto V"), "red dead redemption 2": ("1174180", "Red Dead Redemption 2"),
                "grand theft auto iv": ("12210", "Grand Theft Auto IV: The Complete Edition"),
                "forza horizon 4": ("1293830", "Forza Horizon 4"), "forza horizon 5": ("1551360", "Forza Horizon 5")}
@@ -3520,9 +3526,13 @@ class Launcher:
                               lambda: (self.close_overlay(), open_path(f"steam://install/{aid}"))))
                 items.append(("store", _("Buka halaman toko"), None,
                               lambda: (self.close_overlay(), open_path(f"https://store.steampowered.com/app/{aid}"))))
+            f2p = FREE_TO_PLAY.get(norm(g["title"])) or FREE_TO_PLAY.get(re.sub(r"[._\-]+", " ", g["title"]).strip().lower())
+            if f2p:
+                items.insert(0, ("store", _("Pasang gratis resmi (Steam)"), None,
+                                 lambda a=f2p[0]: (self.close_overlay(), open_path(f"steam://install/{a}"))))
             items += [("play", _("Tetap jalankan"), None, run_anyway),
                       ("exit", _("Batal"), None, self.close_overlay)]
-            note = _("Masuk akun pemilik game; Steam memakai file di drive")
+            note = _("Game gratis: pasang resmi, lalu jalankan dari sini") if f2p else _("Masuk akun pemilik game; Steam memakai file di drive")
         self.overlay = {"type": "menu", "title": g.get("display", g["title"]) + " · " + (_("butuh Epic") if g["store"] == "epic" else _("butuh Steam")),
                         "icon": "usb", "items": items, "i": 0, "note": note}
 
