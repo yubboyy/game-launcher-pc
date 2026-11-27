@@ -714,7 +714,7 @@ GAME_SIG_DIRS = {"binaries", "engine", "paks", "streamingassets", "battleye", "e
 NOT_GAME_DIR = re.compile(r"^(\$|system volume information|recovery|found\.\d+|config\.msi|msocache|windows|program files|programdata|users|"
                           r"boot|efi|documents?|downloads?|desktop|pictures?|photos?|music|videos?|movies?|backups?|back ?up|drivers?|"
                           r"programs?|software|setup|installers?|tools?|utilit(y|ies)|apps?|appdata|new folder|oppo|piagam|"
-                          r"redist|_?commonredist|directx|vcredist)\b", re.I)
+                          r"redist\w*|_?commonredist|directx|vcredist\w*|battleye|easyanticheat|eac|\.\w+|update|crashpad|crashreport\w*|__\w+)\b", re.I)
 
 
 def looks_like_game(folder, depth=3):
@@ -804,12 +804,16 @@ def scan_drive_games(drives, steam_installs):
             try:
                 if str(item.resolve()) in named_set:
                     continue
+                direct = any(f.suffix.lower() == ".exe" and not EXE_BLACKLIST.search(f.stem) for f in item.iterdir() if f.is_file())
+                if direct and looks_like_game(item):           # folder game langsung di root drive (ada .exe game di dalamnya)
+                    add(scan_folders([str(item.parent)], steam_installs, only=item.name), letter)
+                    continue
                 kids = [k for k in item.iterdir() if k.is_dir() and not NOT_GAME_DIR.match(k.name)]
                 ok = [k for k in kids if looks_like_game(k)]
                 if len(ok) >= 2:                               # pustaka game (mis. 'common'): hanya isi yang benar-benar game
                     for k in ok:
                         add(scan_folders([str(k.parent)], steam_installs, only=k.name), letter)
-                elif looks_like_game(item):                    # folder game langsung di root drive
+                elif looks_like_game(item):
                     add(scan_folders([str(item.parent)], steam_installs, only=item.name), letter)
             except OSError:
                 continue
