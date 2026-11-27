@@ -196,6 +196,7 @@ DEFAULT_CONFIG = {
     "ui_sounds": True,
     "auto_artwork": True,
     "auto_drives": True,          # baca game di SSD/HDD/flashdisk yang dicolok
+    "hide_locked": False,         # sembunyikan game drive yang butuh Steam/Epic & tidak dimiliki (hindari godaan crack)
     "use_proxies": True,          # pakai proxy publik bila server Steam diblokir ISP
     "show_hidden": False,
     "hidden": [],
@@ -349,7 +350,7 @@ EN = {
     "Paling sering dimainkan": "Most played", "Belum ada game yang dimainkan": "No games played yet",
     "Filter": "Filter", "Urut": "Sort", "Nama": "Name", "Terakhir dimainkan": "Last played", "Waktu bermain": "Play time",
     "Ukuran": "Size", "Semua": "All", "Favorit": "Favorites", "Belum dimainkan": "Unplayed", "Tamat": "Completed",
-    "Trofi terbuka": "Trophy unlocked", "Game baru ditemukan": "New game found", "Pasang gratis resmi (Steam)": "Install free, official (Steam)", "Game gratis: pasang resmi, lalu jalankan dari sini": "Free game: install officially, then run from here", "Pilih file .exe": "Choose .exe file", "Folder game tidak ditemukan": "Game folder not found", "Tidak ada file .exe di folder ini": "No .exe file in this folder", "File peluncur diatur: {}": "Launcher file set: {}", "Deteksi otomatis": "Auto-detect", "Kembali ke deteksi otomatis": "Back to auto-detect", "Pilih file yang menjalankan game": "Pick the file that starts the game", "Drive": "Drive", "game ditemukan": "games found", "terhubung, tidak ada game": "connected, no games found", "dilepas": "removed", "game disembunyikan": "games hidden", "Baca game dari SSD/HDD/flashdisk": "Read games from SSD/HDD/USB drives", "{} game dihapus dari daftar": "{} games removed from the list",
+    "Trofi terbuka": "Trophy unlocked", "Game baru ditemukan": "New game found", "Pasang gratis resmi (Steam)": "Install free, official (Steam)", "Game gratis: pasang resmi, lalu jalankan dari sini": "Free game: install officially, then run from here", "Pilih file .exe": "Choose .exe file", "Folder game tidak ditemukan": "Game folder not found", "Tidak ada file .exe di folder ini": "No .exe file in this folder", "File peluncur diatur: {}": "Launcher file set: {}", "Deteksi otomatis": "Auto-detect", "Kembali ke deteksi otomatis": "Back to auto-detect", "Pilih file yang menjalankan game": "Pick the file that starts the game", "Drive": "Drive", "game ditemukan": "games found", "terhubung, tidak ada game": "connected, no games found", "dilepas": "removed", "game disembunyikan": "games hidden", "Baca game dari SSD/HDD/flashdisk": "Read games from SSD/HDD/USB drives", "Sembunyikan game terkunci (butuh Steam/Epic, tak dimiliki)": "Hide locked games (need Steam/Epic, not owned)", "{} game ditampilkan": "{} games shown", "{} game dihapus dari daftar": "{} games removed from the list",
     "Cadangan dibuat": "Backup created", "Gagal membuat cadangan: {}": "Backup failed: {}", "Belum ada cadangan": "No backups yet",
     "Ya, pulihkan": "Yes, restore", "Pulihkan cadangan?": "Restore backup?",
     "Favorit, status, koleksi & waktu main akan diganti dengan isi cadangan": "Favorites, status, collections & play time will be replaced by the backup",
@@ -861,7 +862,7 @@ def detect_store(folder):
     try:
         f = Path(folder)
         if (f / ".egstore").is_dir():
-            return {"store": "epic"}
+            out["store"] = out["drm"] = "epic"
         for cur, dirs, files in os.walk(f):
             if len(Path(cur).parts) - len(f.parts) >= 2:
                 dirs[:] = []
@@ -875,8 +876,10 @@ def detect_store(folder):
                     pass
                 out["store"] = "steam"
             if "steam_api.dll" in low or "steam_api64.dll" in low:
-                out["store"] = "steam"
-            if out.get("store_appid"):
+                out["store"] = out["drm"] = "steam"       # file DRM Steam nyata ada -> butuh Steam
+            if any(x.startswith("eossdk") and x.endswith(".dll") for x in low):
+                out["store"] = out.setdefault("drm", "epic")  # Epic Online Services
+            if out.get("store_appid") and out.get("drm"):
                 break
         if f.parent.name.lower() == "common":
             out.setdefault("store", "steam")
@@ -975,9 +978,9 @@ def scan_all(cfg):
         except OSError:
             pass
     games = steam_games + scan_folders(cfg["game_folders"], installs)
+    owned = {str(g.get("appid")) for g in steam_games}
     if cfg.get("auto_drives", True):
         have = {g["id"] for g in games}
-        owned = {str(g.get("appid")) for g in steam_games}
         games += [g for g in scan_drive_games(external_drives(), installs)
                   if g["id"] not in have and g.get("store_appid") not in owned]
     meta = read_json(META_PATH, {})
@@ -1003,6 +1006,16 @@ def scan_all(cfg):
         g["hidden"] = g["id"] in cfg.get("hidden", [])
         resolve_art(g, steam)
     games = [g for g in games if launchable(g)]       # buang game yang berkas peluncurnya hilang/rusak
+    if cfg.get("hide_locked"):
+        def allowed(g):
+            if g["source"] == "Steam" or not g.get("drm"):
+                return True                               # game Steam (dimiliki) atau tanpa DRM toko -> tampilkan
+            if str(g.get("appid")) in owned or str(g.get("store_appid")) in owned:
+                return True                               # dimiliki di Steam
+            if norm(g["title"]) in FREE_TO_PLAY or re.sub(r"[._\-]+", " ", g["title"]).strip().lower() in FREE_TO_PLAY:
+                return True                               # gratis resmi: bisa dipasang legal
+            return False                                  # butuh Steam/Epic tapi tidak dimiliki -> sembunyikan
+        games = [g for g in games if allowed(g)]
     games.sort(key=lambda g: (-g["last"], g["display"].lower()))
     return games, steam
 
@@ -3518,7 +3531,7 @@ class Launcher:
             self.notify(_("Gagal memulihkan: {}").format(e))
 
     def _settings_i(self, key):
-        return {"backup": 14, "restore": 15}.get(key, 0)
+        return {"backup": 15, "restore": 16}.get(key, 0)
 
     # ---------------------------------------------------------------- game dari drive yang butuh Steam/Epic
     def ask_store(self, g):
@@ -3670,6 +3683,7 @@ class Launcher:
                 ("sound", _("Suara navigasi"), lambda: on_off(self.cfg.get("ui_sounds", True)), self.toggle_sound),
                 ("image", _("Cari artwork otomatis"), lambda: on_off(self.cfg.get("auto_artwork", True)), self.toggle_art),
                 ("usb", _("Baca game dari SSD/HDD/flashdisk"), lambda: on_off(self.cfg.get("auto_drives", True)), self.toggle_drives),
+                ("eye_off", _("Sembunyikan game terkunci (butuh Steam/Epic, tak dimiliki)"), lambda: on_off(self.cfg.get("hide_locked")), self.toggle_locked),
                 ("eye", _("Tampilkan game tersembunyi"), lambda: _("Ya") if self.cfg.get("show_hidden") else _("Tidak"), self.toggle_hidden),
                 ("rocket", _("Buka saat Windows menyala"), lambda: on_off(startup_link().exists()), self.toggle_startup),
                 ("padps", _("Panggil dari dalam game"), lambda: _("Tombol PS / Share+Options"), None),
@@ -3821,6 +3835,13 @@ class Launcher:
         self.rescan()
         self.notify(_("{} game ditemukan").format(len(self.all_games)))
         self.open_menu("settings", keep_i=4)
+
+    def toggle_locked(self):
+        self.cfg["hide_locked"] = not self.cfg.get("hide_locked", False)
+        self.save_cfg()
+        self.rescan()
+        self.notify(_("{} game ditampilkan").format(len([g for g in self.all_games if not g["hidden"]])))
+        self.open_menu("settings", keep_i=5)
 
     def toggle_hidden(self):
         self.cfg["show_hidden"] = not self.cfg.get("show_hidden", False)
