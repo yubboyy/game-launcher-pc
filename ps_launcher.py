@@ -1157,6 +1157,10 @@ class ArtFetcher:
             appid, name = self.match_appid(g["title"])
             if appid:
                 m["appid"], m["name"] = appid, name
+        elif appid and g["source"] == "Folder" and not m.get("name"):
+            alias = TITLE_ALIAS.get(re.sub(r"[._\-]+", " ", g["title"]).strip().lower())
+            if alias:
+                m["name"] = alias                              # appid dari override: pakai nama alias yang rapi bila ada
         out = ART_DIR / safe_name(g["id"])
         out.mkdir(parents=True, exist_ok=True)
         need = [k for k in ("cover", "hero", "logo") if force or not g.get(k)]
