@@ -208,6 +208,7 @@ DEFAULT_CONFIG = {
     "screenshot_dir": "",         # kosong = Pictures\\Game Launcher
     "appid_overrides": {},        # {"Nama Folder": 123456} jika pencocokan otomatis salah
     "exe_overrides": {},          # {game_id: path .exe} jika auto-pilih exe salah
+    "name_overrides": {},         # {game_id: "Nama Benar"} jika judul/artwork salah match
     "trusted_drive": [],          # id game drive yang sudah disetujui "tetap jalankan"
     "steamgriddb_api_key": "",    # opsional: artwork untuk game yang tidak ada di Steam
 }
@@ -399,12 +400,26 @@ def norm(s):
 
 TITLE_ALIAS = {"gtav": "Grand Theft Auto V", "gta v": "Grand Theft Auto V", "gta5": "Grand Theft Auto V", "gta 5": "Grand Theft Auto V",
                "gtaiv": "Grand Theft Auto IV", "gta iv": "Grand Theft Auto IV", "gtasa": "Grand Theft Auto: San Andreas",
-               "gta sa": "Grand Theft Auto: San Andreas", "rdr2": "Red Dead Redemption 2", "fh4": "Forza Horizon 4",
-               "fh5": "Forza Horizon 5", "l4d2": "Left 4 Dead 2", "cs2": "Counter-Strike 2", "pes": "eFootball"}
+               "gta sa": "Grand Theft Auto: San Andreas", "rdr2": "Red Dead Redemption 2", "fh4": "Forza Horizon 4", "forzahorizon4": "Forza Horizon 4", "forza horizon 4": "Forza Horizon 4",
+               "fh5": "Forza Horizon 5", "forzahorizon5": "Forza Horizon 5", "l4d2": "Left 4 Dead 2", "cs2": "Counter-Strike 2", "pes": "eFootball"}
 
 
 FIXED_APPID = {"grand theft auto v": ("271590", "Grand Theft Auto V"), "red dead redemption 2": ("1174180", "Red Dead Redemption 2"),
-               "grand theft auto iv": ("12210", "Grand Theft Auto IV: The Complete Edition")}
+               "grand theft auto iv": ("12210", "Grand Theft Auto IV: The Complete Edition"),
+               "forza horizon 4": ("1293830", "Forza Horizon 4"), "forza horizon 5": ("1551360", "Forza Horizon 5")}
+
+
+ROMAN = {"i":1,"ii":2,"iii":3,"iv":4,"v":5,"vi":6,"vii":7,"viii":8,"ix":9,"x":10}
+
+def _seq_num(title):
+    """Angka seri di akhir judul (arab atau romawi); None bila tak ada. 'Forza Horizon 4' -> 4, 'GTA V' -> 5."""
+    toks = re.findall(r"[a-z0-9]+", title.lower())
+    if not toks:
+        return None
+    t = toks[-1]
+    if t.isdigit():
+        return int(t)
+    return ROMAN.get(t)
 
 
 def clean_title(name):
@@ -621,6 +636,22 @@ def pick_exe(folder: Path):
     return max(cands, key=score)[0]
 
 
+def pick_launch(folder: Path):
+    """File peluncur terbaik: .exe utama, atau start-*.bat bila game dijalankan lewat skrip (tModLoader dsb.)."""
+    exe = pick_exe(folder)
+    try:
+        scripts = list(folder.glob("*.bat")) + list(folder.glob("*.cmd"))
+    except OSError:
+        scripts = []
+    start = [s for s in scripts if s.stem.lower().startswith("start")
+             and all(w not in s.stem.lower() for w in ("server", "familyshare", "config", "uninstall"))]
+    if start:
+        k = norm(folder.name)
+        if exe is None or (k and k not in norm(exe.stem) and norm(exe.stem) not in k):
+            return min(start, key=lambda x: len(x.name))        # start-tModLoader.bat sebelum varian lain
+    return exe
+
+
 def user_art(folder: Path):
     res = {}
     names = {"cover": ["cover", "poster", "boxart"], "hero": ["hero", "background", "bg", "wallpaper"], "logo": ["logo"]}
@@ -652,7 +683,7 @@ def scan_folders(folders, steam_installs, only=None):
                 if item.is_dir():
                     if item.resolve() in steam_installs:
                         continue
-                    exe = pick_exe(item)
+                    exe = pick_launch(item)
                     if exe:
                         games.append({
                             "id": f"folder:{norm(item.name)}",
@@ -1045,8 +1076,14 @@ class ArtFetcher:
         if len(k) < 4:
             return None, None
         pool = [n for n in idx if n[:2] == k[:2]]
-        best = difflib.get_close_matches(k, pool, n=1, cutoff=0.86)
-        return idx[best[0]] if best else (None, None)
+        qn = _seq_num(clean_title(title))
+        for cand in difflib.get_close_matches(k, pool, n=5, cutoff=0.86):
+            aid, name = idx[cand]
+            cn = _seq_num(name)
+            if qn is not None and cn is not None and qn != cn:   # 'Forza Horizon 4' != 'Forza Horizon 6'
+                continue
+            return aid, name
+        return None, None
 
     def steamspy(self, appid):
         b = http_get(f"https://steamspy.com/api.php?request=appdetails&appid={appid}", 15)
@@ -1422,6 +1459,11 @@ def launch(game, on_exit=None):
             os.startfile(target)
         elif target.startswith("steam://"):
             subprocess.Popen(["xdg-open", target])
+        elif sys.platform == "win32" and target.lower().endswith((".bat", ".cmd")):
+            proc = subprocess.Popen(["cmd", "/c", target], cwd=str(Path(target).parent))
+            if on_exit:
+                start = time.time()
+                threading.Thread(target=lambda: (proc.wait(), on_exit(time.time() - start)), daemon=True).start()
         else:
             proc = subprocess.Popen([target], cwd=str(Path(target).parent))
             if on_exit:
@@ -2834,6 +2876,18 @@ class Launcher:
         return surf
 
     TILE_AR = 1.5          # tinggi/lebar kotak game = rasio cover Steam (2:3), jadi cover tampil utuh tanpa dipotong
+
+    def tile_ph(self, px):
+        """Kotak sementara murah saat tile asli belum dirender (dipakai ketika scroll cepat)."""
+        key = ("ph", px)
+        if key not in self.cache:
+            ph = int(px * self.TILE_AR)
+            surf = pygame.Surface((px, ph)).convert()
+            for y in range(ph):                               # gradien vertikal lembut, sekali saja lalu di-cache
+                t = y / ph
+                surf.fill((int(26 + 10 * t), int(30 + 10 * t), int(40 + 12 * t)), (0, y, px, 1))
+            self.cache[key] = self.rounded(surf, max(6, int(px * 0.12)))
+        return self.cache[key]
 
     def tile_base(self, g):
         """Kotak game dirender SEKALI pada ukuran terpilih; ukuran lain didapat dengan skala cepat (bukan render ulang per frame)."""
@@ -4323,7 +4377,7 @@ class Launcher:
 
     def draw_background(self, g):
         gid = g["id"] if g else "__default__"
-        if self.bg_for != gid:
+        if self.bg_for != gid and not getattr(self, "row_moving", False):
             nxt = (self.bg_img(g, block=self.bg_cur is None) if g else self.default_bg())
             if nxt is not None:                                # None = gambar baru belum siap -> tetap tampilkan yang lama (tanpa layar hitam)
                 if self.bg_cur is None:
@@ -4469,10 +4523,12 @@ class Launcher:
     def draw_row(self):
         s = self.s
         step = self.tile + self.gap
+        self._tile_budget = 2                                  # maks. render tile BARU per frame -> scroll cepat tetap mulus
         big = self.tile_sel - self.tile
         anchor = self.left + int(70 * s)
         tgt = self.index * step
         self.scroll = lerp(self.scroll, tgt, self.damp(15))
+        self.row_moving = abs(self.scroll - tgt) > step * 0.8  # masih meluncur cepat?
         if abs(self.scroll - tgt) < 0.4:
             self.scroll = tgt
         x0 = anchor - self.scroll
@@ -4490,7 +4546,17 @@ class Launcher:
             if x > self.W + 50 or x + px < -60:
                 continue
             r = pygame.Rect(int(x), self.row_y, px, int(px * self.TILE_AR))
-            img = self.library_tile(px, i == self.index) if i == n else self.tile_img(self.games[i], px)
+            if i == n:
+                img = self.library_tile(px, i == self.index)
+            else:
+                g_i = self.games[i]
+                built = ("tilebase", g_i["id"], self.tile_sel) in self.cache
+                if built or self._tile_budget > 0:
+                    if not built:
+                        self._tile_budget -= 1
+                    img = self.tile_img(g_i, px)
+                else:
+                    img = self.tile_ph(px)                     # render nanti saat warm_assets sempat
             self.screen.blit(img, r)
             if i < n and self.games[i]["id"] in self.cfg.get("favorites", []):
                 st = icon("star", int(22 * s), (255, 210, 80))
