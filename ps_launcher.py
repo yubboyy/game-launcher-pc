@@ -611,6 +611,27 @@ def scan_steam(steam):
     return games
 
 
+LAUNCH_SCRIPT = re.compile(r"^(start|launch|play|run)[-_ ]", re.I)
+
+
+def pick_launch_script(folder: Path, key):
+    """Skrip peluncur (.bat/.cmd) resmi di folder game, mis. start-tModLoader.bat. Hindari versi server/family-share."""
+    best = None
+    try:
+        for f in list(folder.glob("*.bat")) + list(folder.glob("*.cmd")):
+            low = f.stem.lower()
+            if "server" in low or "familyshare" in low or "config" in low:
+                continue
+            if LAUNCH_SCRIPT.match(f.name) or (key and key in norm(f.stem)):
+                # prioritaskan yang namanya memuat nama folder, lalu yang terpendek
+                rank = (1 if key and key in norm(f.stem) else 0, -len(f.stem))
+                if best is None or rank > best[0]:
+                    best = (rank, f)
+    except (PermissionError, OSError):
+        pass
+    return best[1] if best else None
+
+
 def pick_exe(folder: Path):
     cands = []
     try:
@@ -623,8 +644,6 @@ def pick_exe(folder: Path):
                 continue
     except (PermissionError, OSError):
         return None
-    if not cands:
-        return None
     key = norm(folder.name)
 
     def score(item):
@@ -633,7 +652,13 @@ def pick_exe(folder: Path):
         match = 1 if key and (key in stem or stem in key) else 0
         return (match, size > 1_000_000, -len(exe.relative_to(folder).parts), size)
 
-    return max(cands, key=score)[0]
+    best = max(cands, key=score)[0] if cands else None
+    best_matches = best and (key in norm(best.stem) or norm(best.stem) in key) and best.stat().st_size > 1_000_000
+    if not best_matches:                                      # exe lemah/tidak ada -> coba skrip peluncur resmi (mis. tModLoader .bat)
+        script = pick_launch_script(folder, key)
+        if script:
+            return script
+    return best
 
 
 def pick_launch(folder: Path):
@@ -1465,6 +1490,12 @@ def launch(game, on_exit=None):
             subprocess.Popen(["xdg-open", target])
         elif sys.platform == "win32" and target.lower().endswith((".bat", ".cmd")):
             proc = subprocess.Popen(["cmd", "/c", target], cwd=str(Path(target).parent))
+            if on_exit:
+                start = time.time()
+                threading.Thread(target=lambda: (proc.wait(), on_exit(time.time() - start)), daemon=True).start()
+        elif target.lower().endswith((".bat", ".cmd")):
+            proc = subprocess.Popen(["cmd", "/c", target], cwd=str(Path(target).parent),
+                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0)
             if on_exit:
                 start = time.time()
                 threading.Thread(target=lambda: (proc.wait(), on_exit(time.time() - start)), daemon=True).start()
