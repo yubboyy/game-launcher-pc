@@ -784,9 +784,11 @@ def external_drives():
 
 GAME_SIG_FILES = {"steam_api.dll", "steam_api64.dll", "steam_appid.txt", "unityplayer.dll", "gameassembly.dll", "data.win",
                   "love.dll", "openal32.dll", "eossdk-win64-shipping.dll", "galaxy64.dll", "galaxy.dll", "easyanticheat.exe",
-                  "beclient.dll", "beclient_x64.dll", "unitycrashhandler64.exe", "unitycrashhandler32.exe", "steamclient64.dll"}
+                  "beclient.dll", "beclient_x64.dll", "unitycrashhandler64.exe", "unitycrashhandler32.exe", "steamclient64.dll",
+                  "binkw32.dll", "binkw64.dll", "bink2w64.dll", "gameexplorerhelper.dll", "x3daudio1_7.dll", "xinput1_3.dll",
+                  "d3dx9_43.dll", "mss32.dll", "wrap_oal.dll", "steam_api.so", "paks"}
 GAME_SIG_EXT = {".pak", ".pck", ".bsa", ".ba2", ".assets", ".wad", ".vpk", ".forge", ".rpa", ".arc", ".cpk", ".big", ".rpf",
-                ".ucas", ".utoc", ".bundle", ".xp3", ".bank"}
+                ".ucas", ".utoc", ".bundle", ".xp3", ".bank", ".vpp", ".sga", ".dcx", ".sarc"}
 GAME_SIG_DIRS = {"binaries", "engine", "paks", "streamingassets", "battleye", "easyanticheat", "bepinex", "mono", "monobleedingedge"}
 NOT_GAME_DIR = re.compile(r"^(\$|system volume information|recovery|found\.\d+|config\.msi|msocache|windows|program files|programdata|users|"
                           r"boot|efi|documents?|downloads?|desktop|pictures?|photos?|music|videos?|movies?|backups?|back ?up|drivers?|"
@@ -798,6 +800,7 @@ def looks_like_game(folder, depth=3):
     """True hanya bila folder terlihat seperti game yang bisa dimainkan: ada .exe yang bukan installer/driver DAN ada ciri
     game (steam_api, UnityPlayer, *_Data, Binaries, file .pak/.pck dsb.)."""
     exe = sig = False
+    folder_key = norm(Path(folder).name)
     try:
         base = len(Path(folder).parts)
         for cur, dirs, files in os.walk(folder):
@@ -813,6 +816,8 @@ def looks_like_game(folder, depth=3):
                 ext = os.path.splitext(low)[1]
                 if low in GAME_SIG_FILES or ext in GAME_SIG_EXT or low.startswith("fmod"):
                     sig = True
+                if low.endswith("_install.vdf") or low in ("installscript.vdf", "steam_emu.ini", "steam_api.ini"):
+                    sig = True                                 # skrip pasang Steam / konfigurasi: penanda game
                 if ext == ".exe" and d <= 1 and not EXE_BLACKLIST.search(Path(f).stem):
                     exe = True
                     try:
@@ -820,6 +825,8 @@ def looks_like_game(folder, depth=3):
                             sig = True
                     except OSError:
                         pass
+                    if folder_key and folder_key in norm(Path(f).stem):    # exe senama folder = peluncur game (mis. LEGOBatman.exe di "Lego Batman")
+                        sig = True
             if exe and sig:
                 return True
     except OSError:
