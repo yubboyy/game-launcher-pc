@@ -705,18 +705,53 @@ def external_drives():
     return out
 
 
-def has_exe_shallow(folder, depth=2):
-    """Cek cepat (maks. kedalaman 'depth') apakah folder berisi .exe, tanpa menelusuri seluruh isi."""
+GAME_SIG_FILES = {"steam_api.dll", "steam_api64.dll", "steam_appid.txt", "unityplayer.dll", "gameassembly.dll", "data.win",
+                  "love.dll", "openal32.dll", "eossdk-win64-shipping.dll", "galaxy64.dll", "galaxy.dll", "easyanticheat.exe",
+                  "beclient.dll", "beclient_x64.dll", "unitycrashhandler64.exe", "unitycrashhandler32.exe", "steamclient64.dll"}
+GAME_SIG_EXT = {".pak", ".pck", ".bsa", ".ba2", ".assets", ".wad", ".vpk", ".forge", ".rpa", ".arc", ".cpk", ".big", ".rpf",
+                ".ucas", ".utoc", ".bundle", ".xp3", ".bank"}
+GAME_SIG_DIRS = {"binaries", "engine", "paks", "streamingassets", "battleye", "easyanticheat", "bepinex", "mono", "monobleedingedge"}
+NOT_GAME_DIR = re.compile(r"^(\$|system volume information|recovery|found\.\d+|config\.msi|msocache|windows|program files|programdata|users|"
+                          r"boot|efi|documents?|downloads?|desktop|pictures?|photos?|music|videos?|movies?|backups?|back ?up|drivers?|"
+                          r"programs?|software|setup|installers?|tools?|utilit(y|ies)|apps?|appdata|new folder|oppo|piagam|"
+                          r"redist|_?commonredist|directx|vcredist)\b", re.I)
+
+
+def looks_like_game(folder, depth=3):
+    """True hanya bila folder terlihat seperti game yang bisa dimainkan: ada .exe yang bukan installer/driver DAN ada ciri
+    game (steam_api, UnityPlayer, *_Data, Binaries, file .pak/.pck dsb.)."""
+    exe = sig = False
     try:
         base = len(Path(folder).parts)
         for cur, dirs, files in os.walk(folder):
-            if len(Path(cur).parts) - base >= depth:
+            d = len(Path(cur).parts) - base
+            if d >= depth:
                 dirs[:] = []
-            if any(f.lower().endswith(".exe") and not EXE_BLACKLIST.search(Path(f).stem) for f in files):
+            for dn in dirs:
+                low = dn.lower()
+                if low.endswith("_data") or low in GAME_SIG_DIRS:
+                    sig = True
+            for f in files:
+                low = f.lower()
+                ext = os.path.splitext(low)[1]
+                if low in GAME_SIG_FILES or ext in GAME_SIG_EXT or low.startswith("fmod"):
+                    sig = True
+                if ext == ".exe" and d <= 1 and not EXE_BLACKLIST.search(Path(f).stem):
+                    exe = True
+                    try:
+                        if os.path.getsize(os.path.join(cur, f)) >= 30 * 1024 * 1024:     # .exe utama game biasanya besar; alat/driver kecil
+                            sig = True
+                    except OSError:
+                        pass
+            if exe and sig:
                 return True
     except OSError:
         pass
-    return False
+    return exe and sig
+
+
+def has_exe_shallow(folder, depth=2):
+    return looks_like_game(folder, depth + 1)
 
 
 def drive_game_roots(root):
@@ -737,24 +772,47 @@ def drive_game_roots(root):
 
 
 def scan_drive_games(drives, steam_installs):
+    """Game di drive eksternal. Hanya yang benar-benar bisa dimainkan; folder dokumen, driver, installer, dan backup diabaikan."""
     games, seen = [], set()
+
+    def add(found, letter):
+        for g in found:
+            if g["id"] not in seen:
+                seen.add(g["id"])
+                g["drive"] = letter
+                games.append(g)
+
     for root, label in drives:
         letter = label.split()[0]
-        roots = drive_game_roots(root)
-        found = scan_folders([str(r) for r in roots], steam_installs) if roots else []
-        if not found:                      # tidak ada folder khusus: periksa folder level-1 di root drive
+        named = drive_game_roots(root)
+        for r in named:                                        # folder bernama (Games, steamapps\common, dll)
             try:
-                for item in sorted(root.iterdir(), key=lambda p: p.name.lower()):
-                    if item.is_dir() and not DRIVE_SKIP.match(item.name) and has_exe_shallow(item):
-                        found += scan_folders([str(item.parent)], steam_installs, only=item.name)
+                if r.name.lower() == "common" and r.parent.name.lower() == "steamapps":
+                    add(scan_folders([str(r)], steam_installs), letter)      # pustaka Steam: semua isinya game
+                else:                                                         # folder lain: hanya yang benar-benar game
+                    for k in sorted(x for x in r.iterdir() if x.is_dir()):
+                        if not NOT_GAME_DIR.match(k.name) and looks_like_game(k):
+                            add(scan_folders([str(r)], steam_installs, only=k.name), letter)
             except OSError:
                 pass
-        for g in found:
-            if g["id"] in seen:
+        try:
+            items = sorted((x for x in root.iterdir() if x.is_dir() and not NOT_GAME_DIR.match(x.name)), key=lambda p: p.name.lower())
+        except OSError:
+            continue
+        named_set = {str(r.resolve()) for r in named} | {str(r.parent.resolve()) for r in named}
+        for item in items:
+            try:
+                if str(item.resolve()) in named_set:
+                    continue
+                kids = [k for k in item.iterdir() if k.is_dir() and not NOT_GAME_DIR.match(k.name)]
+                ok = [k for k in kids if looks_like_game(k)]
+                if len(ok) >= 2:                               # pustaka game (mis. 'common'): hanya isi yang benar-benar game
+                    for k in ok:
+                        add(scan_folders([str(k.parent)], steam_installs, only=k.name), letter)
+                elif looks_like_game(item):                    # folder game langsung di root drive
+                    add(scan_folders([str(item.parent)], steam_installs, only=item.name), letter)
+            except OSError:
                 continue
-            seen.add(g["id"])
-            g["drive"] = letter
-            games.append(g)
     return games
 
 
