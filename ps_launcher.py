@@ -639,32 +639,92 @@ def pick_launch_script(folder: Path, key):
     return best[1] if best else None
 
 
-def pick_exe(folder: Path):
-    cands = []
+_WALK_SKIP = {"paks", "content", "data", "assets", "streamingassets", "movies", "videos", "video", "audio",
+              "sound", "sounds", "music", "textures", "texture", "soundbanks", "localization", "locale",
+              "cache", "logs", "save", "saves", "screenshots", "redist", "_commonredist", "directx", "vcredist"}
+_INSPECT_CACHE = {}
+
+
+def inspect_folder(folder, max_depth=3, max_entries=4000):
+    """Satu penelusuran folder game yang DIBATASI (kedalaman & jumlah entri) dan di-cache per mtime.
+    Mengembalikan {exes:[(path,size)], sig:bool, scripts:[path]}. Melewati folder aset besar supaya cepat di HDD lambat."""
+    folder = Path(folder)
     try:
-        for exe in folder.rglob("*.exe"):
-            if len(exe.relative_to(folder).parts) > 4 or EXE_BLACKLIST.search(exe.stem):
-                continue
-            try:
-                cands.append((exe, exe.stat().st_size))
-            except OSError:
-                continue
-    except (PermissionError, OSError):
-        return None
+        key = (str(folder), folder.stat().st_mtime_ns)
+    except OSError:
+        return {"exes": [], "sig": False, "scripts": []}
+    hit = _INSPECT_CACHE.get(key)
+    if hit is not None:
+        return hit
+    exes, scripts, sig = [], [], False
+    folder_key = norm(folder.name)
+    base = len(folder.parts)
+    seen = 0
+    try:
+        for cur, dirs, files in os.walk(folder):
+            d = len(Path(cur).parts) - base
+            for dn in dirs:                                   # nama subfolder = penanda (tanpa harus masuk)
+                low = dn.lower()
+                if low.endswith("_data") or low in GAME_SIG_DIRS:
+                    sig = True
+            if d >= max_depth:
+                dirs[:] = []
+            else:                                             # jangan masuk ke folder aset besar (cepat di drive lambat)
+                dirs[:] = [dn for dn in dirs if dn.lower() not in _WALK_SKIP and not dn.lower().endswith("_data")]
+            for f in files:
+                seen += 1
+                low = f.lower()
+                ext = os.path.splitext(low)[1]
+                if low in GAME_SIG_FILES or ext in GAME_SIG_EXT or low.startswith("fmod"):
+                    sig = True
+                if low.endswith("_install.vdf") or low in ("installscript.vdf", "steam_emu.ini", "steam_api.ini"):
+                    sig = True
+                if ext == ".exe" and d <= 2 and not EXE_BLACKLIST.search(Path(f).stem):
+                    fp = os.path.join(cur, f)
+                    try:
+                        sz = os.path.getsize(fp)
+                    except OSError:
+                        sz = 0
+                    exes.append((Path(fp), sz, d))
+                    if sz >= 30 * 1024 * 1024:
+                        sig = True
+                    if folder_key and folder_key in norm(Path(f).stem):
+                        sig = True
+                elif ext in (".bat", ".cmd") and d == 0:
+                    scripts.append(Path(os.path.join(cur, f)))
+            if seen >= max_entries:                           # batas aman: folder sangat besar tidak ditelusuri habis
+                break
+    except OSError:
+        pass
+    res = {"exes": exes, "sig": sig, "scripts": scripts}
+    if len(_INSPECT_CACHE) > 4000:
+        _INSPECT_CACHE.clear()
+    _INSPECT_CACHE[key] = res
+    return res
+
+
+def pick_exe(folder: Path):
+    folder = Path(folder)
+    info = inspect_folder(folder)
+    cands = info["exes"]
     key = norm(folder.name)
 
     def score(item):
-        exe, size = item
+        exe, size, depth = item
         stem = norm(exe.stem)
         match = 1 if key and (key in stem or stem in key) else 0
-        return (match, size > 1_000_000, -len(exe.relative_to(folder).parts), size)
+        return (match, size > 1_000_000, -depth, size)
 
     best = max(cands, key=score)[0] if cands else None
-    best_matches = best and (key in norm(best.stem) or norm(best.stem) in key) and best.stat().st_size > 1_000_000
+    best_sz = max(cands, key=score)[1] if cands else 0
+    best_matches = best and (key in norm(best.stem) or norm(best.stem) in key) and best_sz > 1_000_000
     if not best_matches:                                      # exe lemah/tidak ada -> coba skrip peluncur resmi (mis. tModLoader .bat)
-        script = pick_launch_script(folder, key)
-        if script:
-            return script
+        for sc in info["scripts"]:
+            low = sc.stem.lower()
+            if "server" in low or "familyshare" in low or "config" in low:
+                continue
+            if LAUNCH_SCRIPT.match(sc.name) or (key and key in norm(sc.stem)):
+                return sc
     return best
 
 
@@ -798,41 +858,11 @@ NOT_GAME_DIR = re.compile(r"^(\$|system volume information|recovery|found\.\d+|c
 
 
 def looks_like_game(folder, depth=3):
-    """True hanya bila folder terlihat seperti game yang bisa dimainkan: ada .exe yang bukan installer/driver DAN ada ciri
-    game (steam_api, UnityPlayer, *_Data, Binaries, file .pak/.pck dsb.)."""
-    exe = sig = False
-    folder_key = norm(Path(folder).name)
-    try:
-        base = len(Path(folder).parts)
-        for cur, dirs, files in os.walk(folder):
-            d = len(Path(cur).parts) - base
-            if d >= depth:
-                dirs[:] = []
-            for dn in dirs:
-                low = dn.lower()
-                if low.endswith("_data") or low in GAME_SIG_DIRS:
-                    sig = True
-            for f in files:
-                low = f.lower()
-                ext = os.path.splitext(low)[1]
-                if low in GAME_SIG_FILES or ext in GAME_SIG_EXT or low.startswith("fmod"):
-                    sig = True
-                if low.endswith("_install.vdf") or low in ("installscript.vdf", "steam_emu.ini", "steam_api.ini"):
-                    sig = True                                 # skrip pasang Steam / konfigurasi: penanda game
-                if ext == ".exe" and d <= 1 and not EXE_BLACKLIST.search(Path(f).stem):
-                    exe = True
-                    try:
-                        if os.path.getsize(os.path.join(cur, f)) >= 30 * 1024 * 1024:     # .exe utama game biasanya besar; alat/driver kecil
-                            sig = True
-                    except OSError:
-                        pass
-                    if folder_key and folder_key in norm(Path(f).stem):    # exe senama folder = peluncur game (mis. LEGOBatman.exe di "Lego Batman")
-                        sig = True
-            if exe and sig:
-                return True
-    except OSError:
-        pass
-    return exe and sig
+    """True bila folder tampak seperti game yang bisa dimainkan: ada .exe (bukan installer/driver) DAN ada ciri game.
+    Memakai inspect_folder (dibatasi & di-cache) supaya cepat, termasuk di HDD lambat."""
+    info = inspect_folder(folder)
+    exe = any(d <= 1 for _p, _s, d in info["exes"])
+    return bool(exe and info["sig"])
 
 
 def has_exe_shallow(folder, depth=2):
@@ -3451,7 +3481,7 @@ class Launcher:
             drives = self.drive_labels()
             pending = False
             while True:
-                time.sleep(5)
+                time.sleep(12)
                 try:
                     cur = self.folder_signature()
                     if cur != last:
