@@ -2,6 +2,8 @@
 
 Launcher game untuk Windows dengan tampilan ala home screen PS5. Menggabungkan game **Steam** (otomatis terdeteksi) dan game dari **folder lokal**, lengkap dengan artwork resmi yang dicari otomatis.
 
+![Tampilan beranda Game Launcher](docs/screenshot.jpg)
+
 ## Fitur
 - Tampilan PS5: deretan ikon game, artwork layar penuh, logo/judul, tombol Mainkan, kartu info
 - Artwork otomatis (cover, hero, logo) untuk game baru maupun lama, plus genre & developer
@@ -20,7 +22,7 @@ Launcher game untuk Windows dengan tampilan ala home screen PS5. Menggabungkan g
 
 ## Pasang / pulihkan
 1. Instal **Python 3.11+** dari python.org (centang *Add Python to PATH*).
-2. Clone repo ini, lalu jalankan **`install.bat`**.
+2. Unduh ZIP terbaru dari halaman **[Releases](../../releases/latest)**, ekstrak ke folder mana saja, lalu jalankan **`install.bat`**. (Atau `git clone` repo ini.)
 3. Edit `config.json` → isi `game_folders` dengan folder game kamu.
 4. Buka **Game Launcher** dari Desktop. Pin ke taskbar: cari "Game Launcher" di Start → klik kanan → *Pin to taskbar*.
 
