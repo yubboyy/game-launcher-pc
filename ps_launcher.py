@@ -198,7 +198,9 @@ DEFAULT_CONFIG = {
     "auto_drives": True,          # baca game di SSD/HDD/flashdisk yang dicolok
     "hide_locked": False,         # sembunyikan game drive yang butuh Steam/Epic tetapi tidak ada di library
     "use_proxies": False,         # opsional: ambil data Steam lewat proxy publik (r.jina.ai) bila server Steam diblokir ISP
-    "local_achievements": True,   # baca trofi dari file achievement lokal (mode offline / Steam API emulator open-source)
+    "local_achievements": True,
+    "scan_epic": True,            # baca game yang terpasang lewat Epic Games Launcher
+    "scan_xbox": True,            # baca game Xbox / Game Pass / Microsoft Store (format GDK)   # baca trofi dari file achievement lokal (mode offline / Steam API emulator open-source)
     "show_hidden": False,
     "hidden": [],
     "language": "id",             # "id" = Bahasa Indonesia, "en" = English
@@ -351,7 +353,7 @@ EN = {
     "Paling sering dimainkan": "Most played", "Belum ada game yang dimainkan": "No games played yet",
     "Filter": "Filter", "Urut": "Sort", "Nama": "Name", "Terakhir dimainkan": "Last played", "Waktu bermain": "Play time",
     "Ukuran": "Size", "Semua": "All", "Favorit": "Favorites", "Belum dimainkan": "Unplayed", "Tamat": "Completed",
-    "Trofi terbuka": "Trophy unlocked", "Game baru ditemukan": "New game found", "Pasang gratis resmi (Steam)": "Install free, official (Steam)", "Game gratis: pasang resmi, lalu jalankan dari sini": "Free game: install officially, then run from here", "Pilih file .exe": "Choose .exe file", "Folder game tidak ditemukan": "Game folder not found", "Tidak ada file .exe di folder ini": "No .exe file in this folder", "File peluncur diatur: {}": "Launcher file set: {}", "Deteksi otomatis": "Auto-detect", "Kembali ke deteksi otomatis": "Back to auto-detect", "Pilih file yang menjalankan game": "Pick the file that starts the game", "Drive": "Drive", "game ditemukan": "games found", "terhubung, tidak ada game": "connected, no games found", "dilepas": "removed", "game disembunyikan": "games hidden", "Baca game dari SSD/HDD/flashdisk": "Read games from SSD/HDD/USB drives", "Sembunyikan game terkunci (butuh Steam/Epic, tak dimiliki)": "Hide locked games (need Steam/Epic, not owned)", "{} game ditampilkan": "{} games shown", "{} game dihapus dari daftar": "{} games removed from the list",
+    "Trofi terbuka": "Trophy unlocked", "Game baru ditemukan": "New game found", "Pilih foto profil": "Choose profile picture", "Avatar {}": "Avatar {}", "Foto profil Steam": "Steam profile picture", "Inisial nama": "Name initial", "Pilih dari file…": "Choose from file…", "Enter pilih    Esc kembali": "Enter select    Esc back", "Game Xbox hanya bisa dijalankan di Windows": "Xbox games can only run on Windows", "Trofi {} tidak tersedia di sini": "{} trophies are not available here", "Lihat pencapaian di aplikasi {}": "See achievements in the {} app", "Buka Epic Games Launcher": "Open Epic Games Launcher", "Pasang gratis resmi (Steam)": "Install free, official (Steam)", "Game gratis: pasang resmi, lalu jalankan dari sini": "Free game: install officially, then run from here", "Pilih file .exe": "Choose .exe file", "Folder game tidak ditemukan": "Game folder not found", "Tidak ada file .exe di folder ini": "No .exe file in this folder", "File peluncur diatur: {}": "Launcher file set: {}", "Deteksi otomatis": "Auto-detect", "Kembali ke deteksi otomatis": "Back to auto-detect", "Pilih file yang menjalankan game": "Pick the file that starts the game", "Drive": "Drive", "game ditemukan": "games found", "terhubung, tidak ada game": "connected, no games found", "dilepas": "removed", "game disembunyikan": "games hidden", "Baca game dari SSD/HDD/flashdisk": "Read games from SSD/HDD/USB drives", "Sembunyikan game terkunci (butuh Steam/Epic, tak dimiliki)": "Hide locked games (need Steam/Epic, not owned)", "{} game ditampilkan": "{} games shown", "{} game dihapus dari daftar": "{} games removed from the list",
     "Cadangan dibuat": "Backup created", "Gagal membuat cadangan: {}": "Backup failed: {}", "Belum ada cadangan": "No backups yet",
     "Ya, pulihkan": "Yes, restore", "Pulihkan cadangan?": "Restore backup?",
     "Favorit, status, koleksi & waktu main akan diganti dengan isi cadangan": "Favorites, status, collections & play time will be replaced by the backup",
@@ -383,11 +385,26 @@ def write_json(path, data):
         print("Gagal menyimpan", path, e)
 
 
+def system_lang():
+    """'id' bila bahasa tampilan Windows/OS Bahasa Indonesia, selain itu 'en'."""
+    try:
+        if sys.platform == "win32":
+            import ctypes
+            return "id" if (ctypes.windll.kernel32.GetUserDefaultUILanguage() & 0x3FF) == 0x21 else "en"
+        import locale
+        loc = (locale.getlocale()[0] or os.environ.get("LANG", "")).lower()
+        return "id" if loc.startswith(("id", "indonesian")) else "en"
+    except Exception:
+        return "en"
+
+
 def load_config():
     cfg = dict(DEFAULT_CONFIG)
     user = read_json(CONFIG_PATH, None)
     if isinstance(user, dict):
         cfg.update(user)
+    if not (isinstance(user, dict) and user.get("language")):
+        cfg["language"] = system_lang()               # pertama kali: ikuti bahasa Windows
     write_json(CONFIG_PATH, cfg)  # tulis key baru agar mudah diedit
     CFG_FLAGS["local_achievements"] = bool(cfg.get("local_achievements", True))
     return cfg
@@ -618,6 +635,150 @@ def scan_steam(steam):
                 "size": int(size.group(1)) if size else None,
             })
     return games
+
+
+# ============================================================================
+# EPIC GAMES & XBOX (Microsoft Store / Game Pass)
+# ============================================================================
+EPIC_SKIP_CATS = {"plugins", "engines", "digitalextras"}
+
+
+def epic_manifest_dir():
+    base = os.environ.get("ProgramData", r"C:\ProgramData")
+    return Path(base) / "Epic" / "EpicGamesLauncher" / "Data" / "Manifests"
+
+
+def scan_epic(mdir=None):
+    """Game yang terpasang lewat Epic Games Launcher, dari file manifest *.item (JSON). Diluncurkan lewat Epic Launcher
+    agar login, cloud save, dan pencapaian Epic tetap berjalan."""
+    mdir = Path(mdir) if mdir else epic_manifest_dir()
+    games, seen = [], set()
+    try:
+        items = sorted(mdir.glob("*.item"))
+    except OSError:
+        return games
+    for f in items:
+        try:
+            j = json.loads(f.read_text("utf-8", "replace"))
+        except Exception:
+            continue
+        if not isinstance(j, dict):
+            continue
+        app = str(j.get("AppName") or "").strip()
+        ns = str(j.get("CatalogNamespace") or "").strip()
+        item = str(j.get("CatalogItemId") or "").strip()
+        title = str(j.get("DisplayName") or app).strip()
+        loc = str(j.get("InstallLocation") or "").strip()
+        if not (app and ns and item and title and loc) or app in seen:
+            continue
+        if j.get("bIsIncompleteInstall") or (j.get("MainGameAppName") and j.get("MainGameAppName") != app):
+            continue                                        # unduhan belum selesai, atau DLC
+        cats = {str(c.get("path", c) if isinstance(c, dict) else c).lower() for c in (j.get("AppCategories") or [])}
+        if cats & EPIC_SKIP_CATS or (cats and "games" not in cats):
+            continue                                        # plugin/engine Unreal, bukan game
+        install = Path(loc)
+        if not install.is_dir():
+            continue
+        exe = str(j.get("LaunchExecutable") or "").strip()
+        seen.add(app)
+        games.append({
+            "id": f"epic:{app}",
+            "title": title,
+            "source": "Epic",
+            "appid": None,
+            "launch": f"com.epicgames.launcher://apps/{ns}%3A{item}%3A{app}?action=launch&silent=true",
+            "install": install,
+            "size": int(j.get("InstallSize") or 0) or None,
+            "exe_name": Path(exe).name.lower() if exe else None,
+        })
+    return games
+
+
+XBOX_REG = r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages"
+
+
+def _xml_attr(xml, tag, attr):
+    m = re.search(r"<(?:\w+:)?%s\b[^>]*?\b%s\s*=\s*\"([^\"]*)\"" % (tag, attr), xml, re.S | re.I)
+    return m.group(1).strip() if m else ""
+
+
+def xbox_packages():
+    """[(package_full_name, root_folder)] dari registry pengguna (cepat, tanpa PowerShell)."""
+    out = []
+    if sys.platform != "win32":
+        return out
+    try:
+        import winreg
+        h = winreg.OpenKey(winreg.HKEY_CURRENT_USER, XBOX_REG)
+    except OSError:
+        return out
+    try:
+        for i in range(winreg.QueryInfoKey(h)[0]):
+            try:
+                full = winreg.EnumKey(h, i)
+                with winreg.OpenKey(h, full) as k:
+                    root = winreg.QueryValueEx(k, "PackageRootFolder")[0]
+                out.append((full, root))
+            except OSError:
+                continue
+    finally:
+        winreg.CloseKey(h)
+    return out
+
+
+def scan_xbox(packages=None):
+    """Game Xbox / Game Pass / Microsoft Store (format GDK: ada MicrosoftGame.config). Diluncurkan lewat Windows
+    (shell:AppsFolder), sama seperti dari Start Menu; file .exe-nya dilindungi sehingga tidak bisa dibuka langsung."""
+    games, seen = [], set()
+    for full, root in (xbox_packages() if packages is None else packages):
+        parts = full.split("_")
+        if len(parts) < 5 or parts[3]:                     # paket sumber daya (split.scale-150, bahasa) dilewati
+            continue
+        pfn = f"{parts[0]}_{parts[-1]}"
+        if pfn in seen:
+            continue
+        rootp = Path(root)
+        cfg_f = rootp / "MicrosoftGame.config"
+        try:
+            if not cfg_f.is_file():
+                continue
+            gcfg = cfg_f.read_text("utf-8", "replace")
+        except OSError:
+            continue
+        man = ""
+        try:
+            man = (rootp / "AppxManifest.xml").read_text("utf-8", "replace")
+        except OSError:
+            pass
+        app_id = _xml_attr(man, "Application", "Id") or _xml_attr(gcfg, "Executable", "Id") or "Game"
+        title = _xml_attr(gcfg, "ShellVisuals", "DefaultDisplayName")
+        if not title or title.lower().startswith("ms-resource"):
+            m = re.search(r"<DisplayName>([^<]+)</DisplayName>", man)
+            title = m.group(1).strip() if m and not m.group(1).lower().startswith("ms-resource") else ""
+        if not title:
+            title = re.sub(r"([a-z])([A-Z])", r"\1 \2", parts[0].split(".")[-1])
+        exe = _xml_attr(gcfg, "Executable", "Name")
+        art = {}
+        for kind, key in (("cover", "Square480x480Logo"), ("hero", "SplashScreenImage"), ("logo", "StoreLogo")):
+            rel = _xml_attr(gcfg, "ShellVisuals", key)
+            if rel:
+                fp = rootp / rel.replace("/", "\\" if os.sep == "\\" else "/")
+                if fp.is_file():
+                    art[kind] = fp
+        seen.add(pfn)
+        games.append({
+            "id": f"xbox:{pfn}",
+            "title": title,
+            "source": "Xbox",
+            "appid": None,
+            "launch": f"shell:AppsFolder\\{pfn}!{app_id}",
+            "install": rootp,
+            "size": None,
+            "exe_name": Path(exe).name.lower() if exe else None,
+            "pkg_art": art,
+        })
+    return games
+
 
 
 LAUNCH_SCRIPT = re.compile(r"^(start|launch|play|run)[-_ ]", re.I)
@@ -983,7 +1144,15 @@ def resolve_art(g, steam):
             art[kind] = p
     for kind, p in user_art(g.get("install")).items():
         art[kind] = p
+    g["_dl_missing"] = [k for k in art if not art[k]]          # untuk pengambil artwork: yang belum ada sungguhan
+    for kind, p in (g.get("pkg_art") or {}).items():           # gambar bawaan paket Xbox, hanya bila tak ada yang lebih baik
+        if not art.get(kind):
+            art[kind] = p
     g.update(art)
+
+
+LOCAL_SOURCES = ("Folder", "Epic", "Xbox")   # game non-Steam: appid dicocokkan dari judul untuk artwork
+STORE_SOURCES = ("Epic", "Xbox")              # punya nama resmi & diluncurkan lewat aplikasi tokonya
 
 
 def launchable(g):
@@ -991,7 +1160,7 @@ def launchable(g):
     t = g.get("launch")
     if not t:
         return False
-    if t.startswith(("steam://", "com.epicgames")):
+    if t.startswith(("steam://", "com.epicgames", "shell:AppsFolder")):
         return True
     try:
         return os.path.exists(t)
@@ -1009,7 +1178,23 @@ def scan_all(cfg):
                 installs.add(g["install"].resolve())
         except OSError:
             pass
-    games = steam_games + scan_folders(cfg["game_folders"], installs)
+    store_games = []
+    if cfg.get("scan_epic", True):
+        try:
+            store_games += scan_epic()
+        except Exception as e:
+            print("epic:", e)
+    if cfg.get("scan_xbox", True):
+        try:
+            store_games += scan_xbox()
+        except Exception as e:
+            print("xbox:", e)
+    for g in store_games:
+        try:
+            installs.add(g["install"].resolve())           # folder ini jangan dibaca ulang sebagai game folder/drive
+        except OSError:
+            pass
+    games = steam_games + store_games + scan_folders(cfg["game_folders"], installs)
     owned = {str(g.get("appid")) for g in steam_games}
     if cfg.get("auto_drives", True):
         have = {g["id"] for g in games}
@@ -1021,9 +1206,9 @@ def scan_all(cfg):
     overrides = {norm(k): str(v) for k, v in cfg.get("appid_overrides", {}).items()}
     for g in games:
         m = meta.get(g["id"], {})
-        if g["source"] == "Folder":
+        if g["source"] in LOCAL_SOURCES:
             g["appid"] = overrides.get(norm(g["title"])) or m.get("appid")
-            if m.get("size"):
+            if m.get("size") and not g.get("size"):
                 g["size"] = m["size"]
         st = stats.get(g["id"], {})
         if isinstance(st, (int, float)):  # format lama recent.json
@@ -1034,7 +1219,7 @@ def scan_all(cfg):
         g["best"] = int(st.get("best", 0))
         g["developer"] = m.get("developer")
         g["genre"] = m.get("genre")
-        g["display"] = m.get("name") or g["title"]
+        g["display"] = g["title"] if g["source"] in STORE_SOURCES else (m.get("name") or g["title"])
         g["hidden"] = g["id"] in cfg.get("hidden", [])
         resolve_art(g, steam)
     games = [g for g in games if launchable(g)]       # buang game yang berkas peluncurnya hilang/rusak
@@ -1093,10 +1278,10 @@ class ArtFetcher:
         meta = read_json(META_PATH, {})
         for g in games:
             m = meta.get(g["id"], {})
-            missing = [k for k in ("cover", "hero", "logo") if not g.get(k)]
+            missing = g.get("_dl_missing") if "_dl_missing" in g else [k for k in ("cover", "hero", "logo") if not g.get(k)]
             stale = time.time() - m.get("checked", 0) > 3 * 86400
             need_meta = g.get("appid") and not m.get("developer") and not m.get("info_checked")
-            if force or (missing and (stale or not m or retry)) or need_meta or (g["source"] == "Folder" and not g.get("size")):
+            if force or (missing and (stale or not m or retry)) or need_meta or (g["source"] in LOCAL_SOURCES and not g.get("size")):
                 self.total += 1
                 self.busy += 1
                 self.q.put((dict(g), force))
@@ -1250,7 +1435,7 @@ class ArtFetcher:
         m = meta.get(g["id"], {})
         self.status = f"Mencari artwork: {g['title']}"
         appid = g.get("appid")
-        if not appid and g["source"] == "Folder":
+        if not appid and g["source"] in LOCAL_SOURCES:
             appid, name = self.match_appid(g["title"])
             if appid:
                 m["appid"], m["name"] = appid, name
@@ -1260,7 +1445,8 @@ class ArtFetcher:
                 m["name"] = alias                              # appid dari override: pakai nama alias yang rapi bila ada
         out = ART_DIR / safe_name(g["id"])
         out.mkdir(parents=True, exist_ok=True)
-        need = [k for k in ("cover", "hero", "logo") if force or not g.get(k)]
+        have_dl = g.get("_dl_missing")
+        need = [k for k in ("cover", "hero", "logo") if force or (k in have_dl if have_dl is not None else not g.get(k))]
         files = {"cover": ["library_600x900_2x.jpg", "library_600x900.jpg"],
                  "hero": ["library_hero_2x.jpg", "library_hero.jpg"],
                  "logo": ["logo_2x.png", "logo.png"]}
@@ -1298,7 +1484,7 @@ class ArtFetcher:
         if appid and (force or not m.get("info_checked")):
             dev, genre = self.steamspy(appid)
             m.update({"developer": dev, "genre": genre, "info_checked": time.time()})
-        if g["source"] == "Folder" and g.get("install") and not m.get("size"):
+        if g["source"] in LOCAL_SOURCES and g.get("install") and not g.get("size") and not m.get("size"):
             m["size"] = folder_size(Path(g["install"]))
         m["checked"] = time.time()
         with _lock:
@@ -1522,13 +1708,17 @@ class PlayTracker:
                 sid = running_steam_appid()
                 cur = set()
                 for g in list(self.games):
-                    if g["source"] == "Folder" and g["launch"].lower().endswith(".exe"):
-                        if Path(g["launch"]).name.lower() in exes:
+                    if g["source"] == "Steam":
+                        if sid and g.get("appid") == sid:
                             cur.add(g["id"])
-                    elif g["source"] == "Steam" and sid and g.get("appid") == sid:
+                        continue
+                    name = g.get("exe_name")
+                    if not name and g["source"] == "Folder" and g["launch"].lower().endswith(".exe"):
+                        name = Path(g["launch"]).name.lower()
+                    if name and name in exes:
                         cur.add(g["id"])
                 for g in list(self.games):
-                    if g["id"] in cur and g["source"] == "Folder":
+                    if g["id"] in cur and g["source"] != "Steam":
                         g["playtime"] = g.get("playtime", 0) + delta
                         g["last"] = now
                         add_stat(g["id"], delta)
@@ -1556,7 +1746,16 @@ NO_WINDOW = NO_WINDOW_FLAG
 def launch(game, on_exit=None):
     target = game["launch"]
     try:
-        if sys.platform == "win32" and (target.startswith("steam://") or target.lower().endswith((".lnk", ".url"))):
+        if target.startswith("shell:AppsFolder"):
+            if sys.platform != "win32":
+                return _("Game Xbox hanya bisa dijalankan di Windows")
+            subprocess.Popen(["explorer.exe", target])          # sama seperti membuka dari Start Menu
+        elif target.startswith("com.epicgames"):
+            if sys.platform == "win32":
+                os.startfile(target)                              # Epic Games Launcher yang menjalankan game
+            else:
+                subprocess.Popen(["xdg-open", target])
+        elif sys.platform == "win32" and (target.startswith("steam://") or target.lower().endswith((".lnk", ".url"))):
             os.startfile(target)
         elif target.startswith("steam://"):
             subprocess.Popen(["xdg-open", target])
@@ -2171,6 +2370,37 @@ DIM = (160, 168, 186)
 BG_DARK = (5, 8, 18)
 PANEL = (22, 25, 34)
 
+# Avatar bawaan: gradien + simbol (digambar program, tanpa gambar berhak cipta)
+AVATAR_PRESETS = [
+    ((47, 128, 255), (122, 64, 255), "padps"), ((255, 94, 98), (255, 170, 60), "power"),
+    ((0, 196, 150), (0, 120, 220), "globe"), ((255, 196, 40), (255, 110, 30), "trophy"),
+    ((166, 76, 255), (255, 72, 168), "star"), ((40, 52, 80), (90, 110, 160), "moon"),
+    ((255, 66, 120), (140, 40, 220), "sound"), ((30, 200, 90), (150, 220, 40), "flag"),
+    ((0, 170, 255), (0, 230, 210), "play"), ((255, 120, 70), (220, 40, 90), "key"),
+    ((90, 100, 255), (40, 200, 255), "monitor"), ((60, 60, 70), (150, 150, 165), "user"),
+]
+
+
+def preset_avatar(n, d):
+    """Avatar bawaan nomor n berdiameter d: lingkaran bergradien diagonal + simbol putih."""
+    c1, c2, glyph = AVATAR_PRESETS[n % len(AVATAR_PRESETS)]
+    mid = tuple((a + b) // 2 for a, b in zip(c1, c2))
+    g = pygame.Surface((2, 2))
+    g.set_at((0, 0), c1); g.set_at((1, 0), mid); g.set_at((0, 1), mid); g.set_at((1, 1), c2)
+    big = d * 2
+    img = pygame.transform.smoothscale(g, (big, big)).convert_alpha()
+    mask = pygame.Surface((big, big), pygame.SRCALPHA)
+    _orig_circle(mask, (255, 255, 255, 255), (big // 2, big // 2), big // 2)
+    img.blit(mask, (0, 0), special_flags=pygame.BLEND_RGBA_MIN)
+    ic = icon(glyph, int(big * 0.5), WHITE)
+    sh = icon(glyph, int(big * 0.5), (0, 0, 0))
+    sh.set_alpha(60)
+    r = ic.get_rect(center=(big // 2, big // 2))
+    img.blit(sh, r.move(0, max(1, big // 60)))
+    img.blit(ic, r)
+    return pygame.transform.smoothscale(img, (d, d))
+
+
 
 def lerp(a, b, t):
     return a + (b - a) * t
@@ -2405,7 +2635,8 @@ class Launcher:
                 result["data"] = scan_all(self.cfg)
                 games, steam = result["data"]
                 for g in games:                       # kenalan dulu dengan data trofi (parse sekali, di thread latar)
-                    ach_for(steam, g.get("appid"), max_age=0)
+                    if g["source"] not in STORE_SOURCES:
+                        ach_for(steam, g.get("appid"), max_age=0)
             except Exception as e:
                 print("scan:", e)
                 result["data"] = ([], find_steam_path())
@@ -2761,10 +2992,27 @@ class Launcher:
         sel_id = self.sel["id"] if getattr(self, "games", None) and self.sel else None
         self.all_games, self.steam = data if data else scan_all(self.cfg)
         self.steam_user = steam_profile(self.steam)
+        self.update_tabs()
         self.tracker.set_games(self.all_games)
         self.apply_tab(keep=sel_id)
         if self.cfg.get("auto_artwork", True) or force_art:
             self.fetcher.submit(self.all_games, force=force_art)
+
+    def update_tabs(self):
+        """Tab Epic / Xbox hanya muncul bila ada game-nya; tab yang sedang aktif tetap dipertahankan."""
+        cur = self.TABS[self.tab] if 0 <= self.tab < len(self.TABS) else "Semua"
+        srcs = {g["source"] for g in getattr(self, "all_games", [])}
+        extra = [x for x in STORE_SOURCES if x in srcs]
+        self.TABS = ["Semua", "Favorit", "Steam"] + extra + ["Folder"]
+        self.FILTERS = ["Semua", "Favorit", "Steam"] + extra + ["Folder", "Belum dimainkan", "Tamat"]
+        self.tab = self.TABS.index(cur) if cur in self.TABS else 0
+        self.top_index = min(getattr(self, "top_index", 0), len(self.TABS) + len(self.TOP_ICONS) - 1)
+
+    def trophies(self, g, max_age=5.0):
+        """Trofi Steam untuk game Steam/folder; game Epic & Xbox menyimpan pencapaian di server tokonya sendiri."""
+        if not g or g.get("source") in STORE_SOURCES:
+            return None
+        return ach_for(self.steam, g.get("appid"), max_age=max_age)
 
     def apply_tab(self, keep=None):
         t = self.TABS[self.tab]
@@ -2794,12 +3042,12 @@ class Launcher:
         if not g:
             return
         meta = read_json(META_PATH, {}).get(gid, {})
-        if g["source"] == "Folder":
+        if g["source"] in LOCAL_SOURCES:
             g["appid"] = g["appid"] or meta.get("appid")
             g["size"] = g["size"] or meta.get("size")
         g["developer"] = meta.get("developer")
         g["genre"] = meta.get("genre")
-        g["display"] = meta.get("name") or g["title"]
+        g["display"] = g["title"] if g["source"] in STORE_SOURCES else (meta.get("name") or g["title"])
         resolve_art(g, self.steam)
         self.cache = {k: v for k, v in self.cache.items() if not (len(k) > 1 and k[1] == gid)}
         if self.bg_for == gid:
@@ -2816,11 +3064,24 @@ class Launcher:
     def player_name(self):
         return self.cfg.get("display_name") or getattr(self, "steam_user", {}).get("name") or username()
 
+    def avatar_choice(self):
+        """('preset', n) | ('file', Path) | ('initial', None) | ('steam', Path)."""
+        p = str(self.cfg.get("avatar_path") or "")
+        if p.startswith("preset:"):
+            try:
+                return ("preset", int(p.split(":", 1)[1]) % len(AVATAR_PRESETS))
+            except ValueError:
+                pass
+        if p == "initial":
+            return ("initial", None)
+        if p and not p.startswith("preset:") and Path(p).exists():
+            return ("file", Path(p))
+        st = getattr(self, "steam_user", {}).get("avatar")
+        return ("steam", st) if st else ("initial", None)
+
     def avatar_path(self):
-        p = self.cfg.get("avatar_path")
-        if p and Path(p).exists():
-            return Path(p)
-        return getattr(self, "steam_user", {}).get("avatar")
+        kind, val = self.avatar_choice()
+        return val if kind in ("file", "steam") else None
 
     def use_steam_avatar(self):
         self.cfg["avatar_path"] = ""
@@ -2831,12 +3092,16 @@ class Launcher:
         self.notify(_("Foto profil diperbarui"))
         self.open_menu("profile", keep_i=5)
 
-    def avatar_img(self, d):
-        key = ("avatar", "me", d, str(self.avatar_path()), self.player_name()[:1])
+    def avatar_img(self, d, choice=None):
+        choice = choice or self.avatar_choice()
+        key = ("avatar", "me", d, str(choice), self.player_name()[:1])
         if key in self.cache:
             return self.cache[key]
+        if choice[0] == "preset":
+            self.cache[key] = preset_avatar(choice[1], d)
+            return self.cache[key]
         av = pygame.Surface((d, d), pygame.SRCALPHA)
-        ap = self.avatar_path()
+        ap = choice[1] if choice[0] in ("file", "steam") else None
         src = self.load(ap) if ap else None
         if src:
             img = self.fill_crop(src, (d, d), 0.35).convert_alpha()
@@ -2851,6 +3116,31 @@ class Launcher:
             av.blit(ini, ini.get_rect(center=(d // 2, d // 2 + 1)))
         self.cache[key] = av
         return av
+
+    def avatar_options(self):
+        opts = [("preset", i) for i in range(len(AVATAR_PRESETS))]
+        st = getattr(self, "steam_user", {}).get("avatar")
+        if st:
+            opts.append(("steam", st))
+        opts += [("initial", None), ("file", None)]
+        return opts
+
+    def choose_avatar(self, opt):
+        kind, val = opt
+        if kind == "file":
+            self.close_overlay()
+            self.pick_avatar()
+            return
+        if kind == "steam":
+            self.close_overlay()
+            self.use_steam_avatar()
+            return
+        self.cfg["avatar_path"] = f"preset:{val}" if kind == "preset" else "initial"
+        self.save_cfg()
+        self.cache = {k: v for k, v in self.cache.items() if k[0] != "avatar"}
+        self.close_overlay()
+        self.notify(_("Foto profil diperbarui"))
+        self.open_menu("profile", keep_i=5)
 
     def pick_avatar(self):
         path = None
@@ -3389,7 +3679,7 @@ class Launcher:
             tiers = [0, 0, 0, 0]
             got = tot = 0
             for g in self.all_games:
-                a_ = ach_for(self.steam, g.get("appid"), max_age=60)
+                a_ = self.trophies(g, 60)
                 if not a_:
                     continue
                 got += a_.get("unlocked", 0)
@@ -3429,7 +3719,7 @@ class Launcher:
     # ---------------------------------------------------------------- trofi baru
     def check_trophies(self, g):
         """Bandingkan trofi terbuka dengan yang sudah diketahui; trofi baru -> toast. Panggilan pertama hanya mencatat."""
-        a = ach_for(self.steam, g.get("appid"), max_age=0)
+        a = self.trophies(g, 0)
         if not a:
             return
         cur = {x["api"]: x for x in a["items"] if x["got"]}
@@ -3470,6 +3760,13 @@ class Launcher:
                 sig += [x.name for x in (lib / "steamapps").glob("appmanifest_*.acf")]
         except Exception:
             pass
+        if self.cfg.get("scan_epic", True):
+            try:
+                sig += ["epic:" + x.name for x in epic_manifest_dir().glob("*.item")]
+            except OSError:
+                pass
+        if self.cfg.get("scan_xbox", True):
+            sig += ["xbox:" + full.split("_")[0] for full, _root in xbox_packages()]
         if self.cfg.get("auto_drives", True):
             for root, label in external_drives():
                 sig.append("drive:" + label)
@@ -3744,6 +4041,11 @@ class Launcher:
             self.overlay = {"type": "panel", "t0": time.time(), "rects": []}
         elif kind == "stats":
             self.overlay = {"type": "stats", "t0": time.time()}
+        elif kind == "avatars":
+            opts = self.avatar_options()
+            cur = self.avatar_choice()
+            cur_i = next((i for i, o in enumerate(opts) if o[0] == cur[0] and (o[0] != "preset" or o[1] == cur[1])), 0)
+            self.overlay = {"type": "avatars", "opts": opts, "i": cur_i, "cur": cur_i, "cols": 6, "t0": time.time(), "rects": []}
         elif kind == "profile":
             total = sum(x["playtime"] for x in self.all_games)
             most = max(self.all_games, key=lambda x: x["playtime"], default=None)
@@ -3754,8 +4056,7 @@ class Launcher:
                 ("clock", _("Total waktu bermain"), lambda: human_time(total), None),
                 ("play", _("Paling sering dimainkan"), lambda: most["display"] if most and most["playtime"] else "-", None),
                 ("check", _("Terakhir dimainkan"), lambda: recent["display"] if recent and recent["last"] else "-", None),
-                ("image", _("Ganti foto profil"), None, self.pick_avatar),
-                ("store", _("Pakai foto profil Steam"), None, self.use_steam_avatar),
+                ("image", _("Ganti foto profil"), None, lambda: self.open_menu("avatars")),
                 ("user", _("Ubah nama"), lambda: self.player_name(), lambda: self.open_text_input("name")),
                 ("store", _("Buka Steam"), None, lambda: open_path("steam://open/games")),
                 ("exit", _("Keluar dari launcher"), None, self.quit),
@@ -3786,7 +4087,9 @@ class Launcher:
             ]
             if g["source"] == "Folder" and (g.get("install") or g.get("launch")):
                 items.insert(4, ("play", _("Pilih file .exe"), lambda gg=g: Path(self.cfg.get("exe_overrides", {}).get(gg["id"], gg.get("launch", ""))).name or "-", lambda: self.choose_exe(g)))
-            if g.get("appid"):
+            if g["source"] == "Epic":
+                items.append(("store", _("Buka Epic Games Launcher"), None, lambda: open_path("com.epicgames.launcher://store")))
+            elif g.get("appid") and g["source"] != "Xbox":
                 items.append(("store", _("Lihat di Steam"), None, lambda: open_path(f"steam://store/{g['appid']}")))
             items.append(("info", _("Info"), lambda: f"{g['source']} · ID {g.get('appid') or '-'}", None))
             self.overlay = {"type": "menu", "title": g["display"], "icon": "dots", "items": items, "i": keep_i}
@@ -4112,11 +4415,11 @@ class Launcher:
         games = [g for g in self.all_games if show_hidden or not g["hidden"] or ov["mode"] == "library"]
         if q:
             games = [g for g in games if q in norm(g["display"]) or q in norm(g["title"])]
-        f = self.FILTERS[ov.get("filt", 0)]
+        f = self.FILTERS[ov.get("filt", 0) % len(self.FILTERS)]
         if f == "Favorit":
             fav = set(self.cfg.get("favorites", []))
             games = [g for g in games if g["id"] in fav]
-        elif f in ("Steam", "Folder"):
+        elif f in ("Steam", "Folder") + STORE_SOURCES:
             games = [g for g in games if g["source"] == f]
         elif f == "Belum dimainkan":
             games = [g for g in games if not g["last"] and not g["playtime"]]
@@ -4155,15 +4458,29 @@ class Launcher:
                     self.save_cfg()
                     self.close_overlay()
                     self.notify(_("Nama disimpan"))
-                    self.open_menu("profile", keep_i=7)
+                    self.open_menu("profile", keep_i=6)
                 else:
                     self.save_key(ov["value"])
             elif d == "back":
                 self.close_overlay()
                 if ov.get("kind") == "name":
-                    self.open_menu("profile", keep_i=7)
+                    self.open_menu("profile", keep_i=6)
                 else:
                     self.open_menu("settings", keep_i=8)
+            return
+        if ov["type"] == "avatars":
+            n, cols = len(ov["opts"]), ov.get("cols", 6)
+            step = {"left": -1, "right": 1, "up": -cols, "down": cols}.get(d)
+            if step:
+                ov["i"] = max(0, min(n - 1, ov["i"] + step))
+                self.sounds.play("move")
+            elif d == "ok":
+                self.sounds.play("select")
+                self.choose_avatar(ov["opts"][ov["i"]])
+            elif d == "back":
+                self.sounds.play("back")
+                self.close_overlay()
+                self.open_menu("profile", keep_i=5)
             return
         if ov["type"] in ("panel", "stats"):
             if d in ("back", "ok"):
@@ -4380,7 +4697,7 @@ class Launcher:
             for i, r in ov.get("rects", []):
                 if r.collidepoint(pos):
                     over = True
-                    if ov.get("i") != i and ov["type"] == "menu":
+                    if ov.get("i") != i and ov["type"] in ("menu", "avatars"):
                         ov["i"] = i
                     break
         else:
@@ -4708,7 +5025,7 @@ class Launcher:
                 self.shadow_text("sel", _("Pustaka Game"), (lx, ly), off=2)
             else:
                 g = self.sel
-                b = self.badge("STEAM" if g["source"] == "Steam" else "PC")
+                b = self.badge({"Steam": "STEAM", "Epic": "EPIC", "Xbox": "XBOX"}.get(g["source"], "PC"))
                 t = self.text("sel", g["display"])
                 self.screen.blit(b, (lx, ly + (t.get_height() - b.get_height()) // 2))
                 tx = lx + b.get_width() + int(14 * s)
@@ -4791,7 +5108,7 @@ class Launcher:
         size = human_size(g.get("size"))
         if size:
             pills.insert(0, (size, "disk"))
-        ach = ach_for(self.steam, g.get("appid"))
+        ach = self.trophies(g)
         if ach and ach["total"]:
             pills.insert(0, (f"{ach['unlocked'] * 100 // ach['total']}%", "trophy"))
         if is_running:
@@ -4881,9 +5198,14 @@ class Launcher:
 
     def draw_trophy_card(self, card, g, cw, ch):
         s = self.s
-        ach = ach_for(self.steam, g.get("appid"))
+        ach = self.trophies(g)
         px = int(24 * s)
         if not ach:
+            if g["source"] in STORE_SOURCES:
+                card.blit(self.text("small", _("Trofi {} tidak tersedia di sini").format(g["source"]), DIM), (px, int(62 * s)))
+                card.blit(self.ellip("small", _("Lihat pencapaian di aplikasi {}").format("Epic Games" if g["source"] == "Epic" else "Xbox"),
+                                     cw - px * 2, DIM), (px, int(88 * s)))
+                return
             card.blit(self.text("small", _("Belum ada data trofi"), DIM), (px, int(62 * s)))
             card.blit(self.ellip("small", _("Buka game ini lewat Steam sekali agar tersinkron"), cw - px * 2, DIM),
                       (px, int(88 * s)))
@@ -4944,6 +5266,68 @@ class Launcher:
             except Exception:
                 self.cache[key] = None
         return self.cache[key]
+
+    def avatar_tile(self, opt, d):
+        kind, val = opt
+        if kind == "file":
+            key = ("avatar", "filetile", d)
+            if key not in self.cache:
+                t = pygame.Surface((d, d), pygame.SRCALPHA)
+                _orig_circle(t, (48, 54, 74), (d // 2, d // 2), d // 2)
+                ic = icon("image", int(d * 0.42), SOFT)
+                t.blit(ic, ic.get_rect(center=(d // 2, d // 2)))
+                self.cache[key] = t
+            return self.cache[key]
+        return self.avatar_img(d, (kind, val))
+
+    def draw_avatars(self, ov):
+        s = self.s
+        e = self.ov_ease(ov)
+        self.dim(200 * e)
+        opts, cols = ov["opts"], ov.get("cols", 6)
+        rows = (len(opts) + cols - 1) // cols
+        d, gap = int(112 * s), int(34 * s)
+        pad = int(48 * s)
+        w = pad * 2 + cols * d + (cols - 1) * gap
+        h = int(130 * s) + rows * (d + gap) + int(70 * s)
+        panel = pygame.Rect((self.W - w) // 2, (self.H - h) // 2 + int((1 - e) * 28 * s), w, h)
+        ov["panel"] = panel
+        surf = pygame.Surface(panel.size, pygame.SRCALPHA)
+        pygame.draw.rect(surf, (*PANEL, 250), surf.get_rect(), border_radius=int(22 * s))
+        pygame.draw.rect(surf, (255, 255, 255, 26), surf.get_rect(), width=1, border_radius=int(22 * s))
+        surf.blit(icon("image", int(36 * s), SOFT), (pad, int(38 * s)))
+        surf.blit(self.text("menu_h", _("Pilih foto profil")), (pad + int(54 * s), int(32 * s)))
+        hint = self.text("small", _("Enter pilih    Esc kembali"), DIM)
+        surf.blit(hint, (w - pad - hint.get_width(), int(46 * s)))
+        ov["rects"] = []
+        top = int(124 * s)
+        for i, opt in enumerate(opts):
+            r_, c_ = divmod(i, cols)
+            cx = pad + c_ * (d + gap) + d // 2
+            cy = top + r_ * (d + gap) + d // 2
+            focused = i == ov["i"]
+            size = int(d * (1.08 if focused else 0.92))
+            tile = self.avatar_tile(opt, d)
+            if size != d:
+                tile = pygame.transform.smoothscale(tile, (size, size))
+            if focused:
+                pygame.draw.circle(surf, WHITE, (cx, cy), size // 2 + int(6 * s), width=max(2, int(4 * s)))
+            surf.blit(tile, tile.get_rect(center=(cx, cy)))
+            if i == ov.get("cur"):
+                b = int(30 * s)
+                bx, by = cx + int(size * 0.33), cy + int(size * 0.33)
+                pygame.draw.circle(surf, (52, 199, 89), (bx, by), b // 2)
+                ck = icon("check", int(b * 0.7), WHITE)
+                surf.blit(ck, ck.get_rect(center=(bx, by)))
+            ov["rects"].append((i, pygame.Rect(panel.x + cx - d // 2, panel.y + cy - d // 2, d, d)))
+        kind, val = opts[ov["i"]]
+        if kind == "preset":
+            label = _("Avatar {}").format(int(val) + 1)
+        else:
+            label = {"steam": _("Foto profil Steam"), "initial": _("Inisial nama"), "file": _("Pilih dari file…")}.get(kind, "")
+        lt = self.text("card_h", label, WHITE)
+        surf.blit(lt, lt.get_rect(center=(w // 2, h - int(42 * s))))
+        self.screen.blit(surf, panel)
 
     def draw_stats(self, ov):
         s = self.s
@@ -5172,7 +5556,7 @@ class Launcher:
         # chip urutan & filter (klik / L1 R1 / Shift+Tab Tab)
         ov["chips"] = []
         cx_ = self.W - x0
-        for what, lab, val in (("filter", _("Filter"), _(self.FILTERS[ov["filt"]])),
+        for what, lab, val in (("filter", _("Filter"), _(self.FILTERS[ov["filt"] % len(self.FILTERS)])),
                                ("sort", _("Urut"), _(self.SORTS[ov["sort"]]))):
             t = self.text("small", f"{lab}: {val}", WHITE)
             chip = pygame.Rect(0, 0, t.get_width() + int(48 * s), int(44 * s))
@@ -5280,7 +5664,7 @@ class Launcher:
                 self.draw_cards()
         if self.overlay:
             {"menu": self.draw_menu, "grid": self.draw_grid, "input": self.draw_input, "panel": self.draw_panel,
-             "stats": self.draw_stats}[self.overlay["type"]](self.overlay)
+             "stats": self.draw_stats, "avatars": self.draw_avatars}[self.overlay["type"]](self.overlay)
         if time.time() - self.t0 < 7 and not self.overlay:
             a = int(255 * min(1, (7 - (time.time() - self.t0)) / 1.5))
             t = self.text("small", _("← → pilih    ↑ ↓ pindah area    Enter mainkan    Ctrl+F cari    Esc menu"), DIM)

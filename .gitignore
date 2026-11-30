@@ -17,3 +17,7 @@ gamepad_v*.ico
 
 
 backups/
+
+# salinan cadangan & folder uji lokal
+ps_launcher_v*.py
+_probe/

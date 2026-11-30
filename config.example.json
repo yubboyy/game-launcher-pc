@@ -10,7 +10,6 @@
     "hidden":  [
 
                ],
-    "language":  "id",
     "favorites":  [
 
                   ],
@@ -25,5 +24,7 @@
 
                         },
     "steamgriddb_api_key":  "",
-    "local_achievements":  true
+    "local_achievements":  true,
+    "scan_epic":  true,
+    "scan_xbox":  true
 }
