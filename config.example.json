@@ -1,18 +1,29 @@
-{
-  "game_folders": ["C:\\Users\\NAMA\\Downloads\\Game Steam"],
-  "fullscreen": true,
-  "ui_sounds": true,
-  "auto_artwork": true,
-  "use_proxies": true,
-  "show_hidden": false,
-  "hidden": [],
-  "language": "id",
-  "favorites": [],
-  "status": {},
-  "display_name": "",
-  "avatar_path": "",
-  "console_mode": false,
-  "screenshot_dir": "",
-  "appid_overrides": {},
-  "steamgriddb_api_key": ""
+﻿{
+    "game_folders":  [
+                         "C:\\Users\\NAMA\\Downloads\\Game Steam"
+                     ],
+    "fullscreen":  true,
+    "ui_sounds":  true,
+    "auto_artwork":  true,
+    "use_proxies":  false,
+    "show_hidden":  false,
+    "hidden":  [
+
+               ],
+    "language":  "id",
+    "favorites":  [
+
+                  ],
+    "status":  {
+
+               },
+    "display_name":  "",
+    "avatar_path":  "",
+    "console_mode":  false,
+    "screenshot_dir":  "",
+    "appid_overrides":  {
+
+                        },
+    "steamgriddb_api_key":  "",
+    "local_achievements":  true
 }

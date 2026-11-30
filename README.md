@@ -14,6 +14,9 @@ Launcher game untuk Windows dengan tampilan ala home screen PS5. Menggabungkan g
 - Panggil launcher dari dalam game (tombol PS atau Share + Options)
 - Mode konsol: launcher muncul lagi setelah game ditutup, menu Daya (tidur/restart/matikan)
 - Profil memakai foto & nama Steam
+- Trofi (achievement) dari Steam, dengan tingkat Platinum/Emas/Perak/Perunggu berdasarkan kelangkaan
+- Baca game dari SSD/HDD/flashdisk yang dicolok, otomatis muncul & hilang saat drive dilepas
+- Statistik waktu bermain, urutkan/saring pustaka, cadangkan & pulihkan data launcher
 
 ## Pasang / pulihkan
 1. Instal **Python 3.11+** dari python.org (centang *Add Python to PATH*).
@@ -38,4 +41,10 @@ Launcher game untuk Windows dengan tampilan ala home screen PS5. Menggabungkan g
 ## Catatan
 - `config.json` berisi data pribadi (termasuk API key) dan **tidak** ikut di-commit. Pakai `config.example.json` sebagai contoh.
 - API key SteamGridDB (opsional, gratis): login di steamgriddb.com dengan akun Steam → Preferences → API.
-- Jika server Steam diblokir ISP, artwork diambil lewat mirror/proxy publik (`use_proxies`).
+- **Proxy (mati secara default).** Jika server Steam diblokir provider internetmu, set `"use_proxies": true` di `config.json`. Data Steam lalu diambil lewat layanan pihak ketiga `r.jina.ai`, artinya permintaanmu melewati server mereka. Nyalakan hanya jika perlu.
+- **Achievement lokal (mode offline).** Selain dari Steam, launcher bisa membaca file achievement lokal (format `achievements.ini` dan format Goldberg/GSE, emulator Steam API open-source untuk bermain offline/LAN). Fitur ini hanya *membaca* file yang sudah ada dan bisa dimatikan dengan `"local_achievements": false`.
+
+## Lisensi
+[MIT](LICENSE) — bebas dipakai, diubah, dan dibagikan, dengan tetap mencantumkan pemberitahuan hak cipta. Perangkat lunak diberikan "apa adanya" tanpa jaminan.
+
+Artwork game diunduh dari Steam/SteamGridDB saat aplikasi berjalan dan tetap milik pemegang hak masing-masing; artwork tidak disertakan di repo ini.

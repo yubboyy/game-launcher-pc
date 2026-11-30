@@ -196,8 +196,9 @@ DEFAULT_CONFIG = {
     "ui_sounds": True,
     "auto_artwork": True,
     "auto_drives": True,          # baca game di SSD/HDD/flashdisk yang dicolok
-    "hide_locked": False,         # sembunyikan game drive yang butuh Steam/Epic & tidak dimiliki (hindari godaan crack)
-    "use_proxies": True,          # pakai proxy publik bila server Steam diblokir ISP
+    "hide_locked": False,         # sembunyikan game drive yang butuh Steam/Epic tetapi tidak ada di library
+    "use_proxies": False,         # opsional: ambil data Steam lewat proxy publik (r.jina.ai) bila server Steam diblokir ISP
+    "local_achievements": True,   # baca trofi dari file achievement lokal (mode offline / Steam API emulator open-source)
     "show_hidden": False,
     "hidden": [],
     "language": "id",             # "id" = Bahasa Indonesia, "en" = English
@@ -388,6 +389,7 @@ def load_config():
     if isinstance(user, dict):
         cfg.update(user)
     write_json(CONFIG_PATH, cfg)  # tulis key baru agar mudah diedit
+    CFG_FLAGS["local_achievements"] = bool(cfg.get("local_achievements", True))
     return cfg
 
 
@@ -405,7 +407,7 @@ TITLE_ALIAS = {"gtav": "Grand Theft Auto V", "gta v": "Grand Theft Auto V", "gta
                "fh5": "Forza Horizon 5", "forzahorizon5": "Forza Horizon 5", "l4d2": "Left 4 Dead 2", "cs2": "Counter-Strike 2", "pes": "eFootball"}
 
 
-FREE_TO_PLAY = {   # game gratis resmi: tawarkan pasang legal, bukan crack
+FREE_TO_PLAY = {   # game gratis: tawarkan pemasangan resmi lewat Steam
     "warframe": ("230410", "Warframe"), "brawlhalla": ("291550", "Brawlhalla"),
     "stumble guys": ("1677740", "Stumble Guys"), "stumbleguys": ("1677740", "Stumble Guys"),
     "sky children of the light": ("2325290", "Sky: Children of the Light"),
@@ -1104,7 +1106,7 @@ class ArtFetcher:
         b = http_get(url)
         if is_image(b):
             return b
-        if self.cfg.get("use_proxies", True):
+        if self.cfg.get("use_proxies", False):
             b = http_get("https://images.weserv.nl/?url=" + urllib.parse.quote(url.split("://", 1)[1], safe="/"), 25)
             if is_image(b):
                 return b
@@ -1114,7 +1116,7 @@ class ArtFetcher:
         inp = {"ids": [{"appid": int(appid)}], "context": {"language": "english", "country_code": "US"},
                "data_request": {"include_assets": True}}
         api = "https://api.steampowered.com/IStoreBrowseService/GetItems/v1/?input_json=" + urllib.parse.quote(json.dumps(inp))
-        for url in [api] + (["https://r.jina.ai/" + api] if self.cfg.get("use_proxies", True) else []):
+        for url in [api] + (["https://r.jina.ai/" + api] if self.cfg.get("use_proxies", False) else []):
             b = http_get(url, 25)
             if not b:
                 continue
@@ -1284,7 +1286,7 @@ class ArtFetcher:
                             data = self.fetch_image(SHARED + fmt.replace("${FILENAME}", assets[key]).split("?")[0])
                             if data:
                                 break
-                if not data and kind == "logo" and self.cfg.get("use_proxies", True):
+                if not data and kind == "logo" and self.cfg.get("use_proxies", False):
                     data = self.fetch_image(f"https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/{appid}/logo.png")
             if not data:
                 data = self.sgdb(appid, g["title"], kind)
@@ -1746,9 +1748,16 @@ def ach_request(appid):
     _ach_q.put(appid)
 
 
+CFG_FLAGS = {}
+
+
 def local_unlocks(appid):
-    """Trofi terbuka dari file lokal pelapis Steam: {api_name: unix_time}. Hanya membaca."""
+    """Trofi terbuka dari file achievement lokal (mode offline): {api_name: unix_time}. Hanya membaca.
+    Mendukung format achievements.ini dan format Goldberg/GSE (emulator Steam API open-source untuk main offline/LAN).
+    Bisa dimatikan lewat config: local_achievements = false."""
     out = {}
+    if not CFG_FLAGS.get("local_achievements", True):
+        return out
     pub = Path(os.environ.get("PUBLIC", r"C:\Users\Public")) / "Documents" / "Steam"
     app = os.environ.get("APPDATA", "")
     for ini in list(pub.glob(f"*/{appid}/achievements.ini")):
@@ -1783,7 +1792,7 @@ def local_unlocks(appid):
 
 def ach_for(steam_path, appid, max_age=5.0):
     """Ringkasan trofi: {'total','unlocked','items','tiers'} atau None bila tak ada data sama sekali.
-    Skema+kelangkaan: halaman komunitas Steam (di-cache). Terbuka: cache Steam lokal + file pelapis lokal."""
+    Skema+kelangkaan: halaman komunitas Steam (di-cache). Terbuka: cache Steam lokal + file achievement lokal (opsional)."""
     if not appid:
         return None
     appid = str(appid)
